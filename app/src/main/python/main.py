@@ -1778,9 +1778,6 @@ def _alignBeforeRangedFetch(account: AppleAccount, accessory: StoredAccessory, s
 
     @return whether the ranged fetch is worth doing at all
     """
-    if isinstance(accessory, FixedRollingKeyPairAccessory):
-        return AccessoryFetch(_fetchFixedRollingReports(account, accessory), bounded_to_window=True)
-
     width = _isAlignmentWide(accessory, start, end)
     if width <= _ALIGNMENT_PROBE_THRESHOLD_INDICES:
         return True
