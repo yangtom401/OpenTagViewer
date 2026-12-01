@@ -198,7 +198,7 @@ public class AmapLeafletMapProvider implements IMapProvider {
         final String id = polyline.getId() != null ? polyline.getId() : UUID.randomUUID().toString();
         try {
             final JSONArray pts = new JSONArray();
-            for (LatLng pt : polyline.getPoints()) {
+            for (MapPolyline.LatLng pt : polyline.getPoints()) {
                 final JSONArray pair = new JSONArray();
                 pair.put(pt.getLatitude());
                 pair.put(pt.getLongitude());
