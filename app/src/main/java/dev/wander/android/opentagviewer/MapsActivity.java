@@ -3560,7 +3560,8 @@ public class MapsActivity extends AppCompatActivity implements IMapProvider.OnMa
                     address,
                     source,
                     resolveCardBatteryLevel(info, last, heardNow),
-                    heardNow != null));
+                    heardNow != null,
+                    ExternalAccessory.keyCount(info.getOwnedBeaconAccessoryJson())));
         }
 
         final boolean canRing = BlePermissions.granted(this);

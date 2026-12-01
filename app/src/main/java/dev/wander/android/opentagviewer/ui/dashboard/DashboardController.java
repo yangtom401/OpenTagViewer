@@ -90,6 +90,7 @@ public final class DashboardController {
         public final String source;
         public final FindMyAdvertisement.BatteryLevel batteryLevel;
         public final boolean nearby;
+        public final int keyCount;
 
         public TagItem(
                 final String id,
@@ -103,7 +104,8 @@ public final class DashboardController {
                 final String address,
                 final String source,
                 final FindMyAdvertisement.BatteryLevel batteryLevel,
-                final boolean nearby) {
+                final boolean nearby,
+                final int keyCount) {
             this.id = id;
             this.name = name;
             this.emoji = emoji;
@@ -116,6 +118,7 @@ public final class DashboardController {
             this.source = source;
             this.batteryLevel = batteryLevel;
             this.nearby = nearby;
+            this.keyCount = keyCount;
         }
     }
 
@@ -212,6 +215,7 @@ public final class DashboardController {
                 obj.put("source", t.source != null ? t.source : "Apple");
                 obj.put("batteryLevel", t.batteryLevel != null ? t.batteryLevel.name() : "UNKNOWN");
                 obj.put("nearby", t.nearby);
+                obj.put("keyCount", t.keyCount);
                 obj.put("color", markerColor);
                 arr.put(obj);
             }
@@ -364,9 +368,9 @@ public final class DashboardController {
         final JSONArray arr = new JSONArray();
         final Map<String, String> pointAddr = new HashMap<>();
         final int total = reports.size();
-        // Resolve up to 24 most recent distinct rounded locations to keep track load snappy.
+        // Resolve up to 40 most recent distinct rounded locations to keep track load snappy.
         int looksups = 0;
-        for (int i = total - 1; i >= 0 && looksups < 24; i--) {
+        for (int i = total - 1; i >= 0 && looksups < 40; i--) {
             final BeaconLocationReport r = reports.get(i);
             final String key = String.format(Locale.US, "%.4f,%.4f", r.getLatitude(), r.getLongitude());
             if (!pointAddr.containsKey(key)) {
@@ -393,6 +397,9 @@ public final class DashboardController {
     }
 
     private static long computeStartMs(final long now, final String rangeKey) {
+        if ("all".equals(rangeKey)) {
+            return 0L;
+        }
         if ("6h".equals(rangeKey)) {
             return now - TimeUnit.HOURS.toMillis(6);
         }

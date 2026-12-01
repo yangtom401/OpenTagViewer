@@ -1901,20 +1901,33 @@ def test_a_secondary_match_reports_no_drift(capsys):
 
 
 def test_fetch_reports_in_range_batches_fixed_rolling_key_accessory():
-    acc = main.accessoryFromJson(json.dumps(_CUSTOM_ACCESSORY))
+    # Build a 25-key custom accessory (batches of 10 -> 10, 10, 5)
+    raw = {
+        "type": "custom_rolling_key_accessory",
+        "private_keys": [f"{i:02x}" * 28 for i in range(1, 26)],
+        "name": "MultiKey25",
+        "identifier": "openhaystack-25",
+    }
+    acc = main.accessoryFromJson(json.dumps(raw))
     assert isinstance(acc, main.FixedRollingKeyPairAccessory)
-    called_with = []
+    calls = []
 
     class _FakeAccount:
         def fetch_location_history(self, target):
-            called_with.append(target)
-            return ["ok-report"]
+            calls.append(len(target))
+            # Simulate dense batch >= 8 on first 10-key batch so 3-key split triggers
+            if len(target) == 10 and len(calls) == 1:
+                return {k: [f"rep-{idx}"] for idx, k in enumerate(target)}
+            if len(target) <= 3:
+                return {k: [f"sub-{k.hashed_adv_key_b64[:4]}-a", f"sub-{k.hashed_adv_key_b64[:4]}-b"] for k in target}
+            return {k: [f"ok-{k.hashed_adv_key_b64[:4]}"] for k in target}
 
     now = datetime.now(timezone.utc)
     res = main._fetchReportsInRange(
         _FakeAccount(), acc, now - timedelta(hours=24), now)
 
-    assert res == ["ok-report"]
-    assert called_with == [acc]
+    assert len(res) > 25, "dense batch should split into 3-key sub-chunks without truncation"
+    assert calls[0] == 10
+    assert any(c == 3 for c in calls), "dense batch must re-query in 3-key sub-chunks"
 
 

@@ -1103,7 +1103,7 @@
         showExportLogs: false,
         dark: false,
         phoneLoc: null,
-        trackRange: 'today',
+        trackRange: 'all',
         tracks: [],
         trackIdx: -1,
         trackLoading: false,
@@ -1227,7 +1227,7 @@
         if (tab === 'stats' || tab === 'tracks') {
           setSheetPreset('tall');
           if (!state.tracks.length && !state.trackLoading && selectedBeacon()) {
-            loadTracks(state.trackRange);
+            loadTracks(state.trackRange, true);
           }
         } else if (tab === 'devices') {
           setSheetPreset('mid');
@@ -1240,7 +1240,7 @@
       window.loadTracks = function (rangeKey, forceRemote) {
         var b = selectedBeacon();
         if (!b) return;
-        state.trackRange = rangeKey || 'today';
+        state.trackRange = rangeKey || 'all';
         if (state.trackRange === 'live') {
           clearTrackOverlay();
           renderSheet();
@@ -1478,6 +1478,7 @@
             + '<div class="hero-name truncate">' + esc(b.name) + '</div>'
             + '<div class="hero-meta">'
             + '<span class="badge ' + bat.cls + '">🔋 ' + bat.label + '</span>'
+            + (b.keyCount > 0 ? '<span class="badge">🔑 ' + b.keyCount + '密钥</span>' : '')
             + (b.nearby ? '<span class="badge ble">● 蓝牙近场</span>' : '')
             + '<span class="badge">' + esc(b.source || 'Apple') + '</span>'
             + '</div></div></div>'
@@ -1495,7 +1496,7 @@
             + '<div class="action-grid">'
             + '<button class="btn primary' + (b.hasLocation ? '' : ' disabled') + '" onclick="openNavModal()">'
             + '<span>🧭</span><span>导航</span></button>'
-            + '<button class="btn" onclick="switchTab(\'tracks\');loadTracks(\'today\',true)">'
+            + '<button class="btn" onclick="switchTab(\'tracks\');loadTracks(\'all\',true)">'
             + '<span>👣</span><span>足迹</span></button>'
             + '<button class="btn' + (ringing ? ' ringing' : '') + '" onclick="callNative(\'toggleRing\',\'' + esc(b.id) + '\')">'
             + '<span>' + (ringing ? '⏹' : '🔊') + '</span><span>' + (ringing ? '停止' : '响铃') + '</span></button>'
@@ -1525,6 +1526,7 @@
                 + '<span class="badge ' + bat.cls + '">🔋 ' + bat.label + '</span></div>'
                 + '<div class="dev-item-addr truncate">' + esc(x.hasLocation ? (x.address || (x.lat.toFixed(4) + ', ' + x.lng.toFixed(4))) : '暂无定位') + '</div>'
                 + '<div class="dev-item-foot"><span>' + (x.hasLocation ? relTime(x.timestamp) : '等待上报') + '</span>'
+                + (x.keyCount > 0 ? '<span>· 🔑 ' + x.keyCount + '密钥</span>' : '')
                 + (x.nearby ? '<span style="color:var(--green)">· 近场可达</span>' : '')
                 + '</div></div></div>';
             });
@@ -1543,11 +1545,12 @@
             return;
           }
           var ranges = [
-            ['6h', '6小时'],
-            ['12h', '12小时'],
-            ['today', '今天'],
+            ['all', '全部'],
+            ['7d', '近7天'],
             ['3d', '近3天'],
-            ['7d', '近7天']
+            ['today', '24小时'],
+            ['12h', '12小时'],
+            ['6h', '6小时']
           ];
           var totalKm = calcTotalMeters(state.tracks) / 1000;
           var h = '<div class="range-pills">';

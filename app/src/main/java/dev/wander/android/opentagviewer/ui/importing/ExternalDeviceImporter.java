@@ -63,7 +63,7 @@ public final class ExternalDeviceImporter {
             final byte[] chunk = new byte[4096];
             int n;
             while (in != null && (n = in.read(chunk)) > 0 && buf.size() < 1048576) buf.write(chunk, 0, n);
-            privateKeys = ExternalAccessory.privateKeysFromKeysFile(buf.toString("UTF-8"));
+            privateKeys = ExternalAccessory.privateKeysFromAnyKeyFile(buf.toString("UTF-8"));
         } catch (final Exception e) {
             Log.w(TAG, "Not a usable .keys file", e);
             Toast.makeText(this.activity, R.string.keys_file_invalid, Toast.LENGTH_LONG).show();
@@ -172,12 +172,18 @@ public final class ExternalDeviceImporter {
                 .accessoryJson(accessoryJson)
                 .build();
         try {
-            final var async = new BeaconRepository(OpenTagViewerDatabase.getInstance(this.activity.getApplicationContext()))
-                    .addNewImport(new ImportData(anImport, List.of(beacon), List.of()))
+            final BeaconRepository repo = new BeaconRepository(
+                    OpenTagViewerDatabase.getInstance(this.activity.getApplicationContext()));
+            final var async = repo.addNewImport(new ImportData(anImport, List.of(beacon), List.of()))
+                    .flatMapCompletable(done -> repo.forceUpdateAccessoryJson(id, accessoryJson))
                     .subscribeOn(Schedulers.io())
                     .observeOn(AndroidSchedulers.mainThread())
-                    .subscribe(done -> {
-                        Toast.makeText(this.activity, R.string.device_added, Toast.LENGTH_SHORT).show();
+                    .subscribe(() -> {
+                        final int keyCount = ExternalAccessory.keyCount(accessoryJson);
+                        final String msg = keyCount > 0
+                                ? this.activity.getString(R.string.device_added) + " (" + keyCount + " keys)"
+                                : this.activity.getString(R.string.device_added);
+                        Toast.makeText(this.activity, msg, Toast.LENGTH_SHORT).show();
                         this.onChanged.run();
                     }, error -> {
                         Log.e(TAG, "Could not store " + id, error);

@@ -9,8 +9,10 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.function.Function;
 
 /**
@@ -89,6 +91,112 @@ public final class ExternalAccessory {
         final StringBuilder sb = new StringBuilder(bytes.length * 2);
         for (final byte b : bytes) sb.append(String.format(Locale.ROOT, "%02x", b));
         return sb.toString();
+    }
+
+    public static List<String> privateKeysFromAnyKeyFile(final String text) {
+        return privateKeysFromAnyKeyFile(text, b64 -> Base64.decode(b64, Base64.DEFAULT));
+    }
+
+    static List<String> privateKeysFromAnyKeyFile(
+            final String text,
+            final Function<String, byte[]> base64) {
+        final String trimmed = text == null ? "" : text.trim();
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+            final Set<String> keys = new LinkedHashSet<>();
+            try {
+                if (trimmed.startsWith("[")) {
+                    final JSONArray arr = new JSONArray(trimmed);
+                    for (int i = 0; i < arr.length(); i++) {
+                        collectJsonKeys(arr.optJSONObject(i), base64, keys);
+                    }
+                } else {
+                    collectJsonKeys(new JSONObject(trimmed), base64, keys);
+                }
+                if (!keys.isEmpty()) {
+                    return new ArrayList<>(keys);
+                }
+            } catch (final JSONException ignored) {
+                // Fall through to text parser.
+            }
+        }
+        try {
+            return privateKeysFromKeysFile(text, base64);
+        } catch (final IllegalArgumentException labelledErr) {
+            final Set<String> bareKeys = new LinkedHashSet<>();
+            for (final String rawLine : text.split("\n")) {
+                final String line = rawLine.trim();
+                if (line.isEmpty() || line.startsWith("#") || line.contains(":")) {
+                    continue;
+                }
+                final String hex = decodeKeyToHex(line, base64);
+                if (hex == null) {
+                    throw labelledErr;
+                }
+                bareKeys.add(hex);
+            }
+            if (bareKeys.isEmpty()) {
+                throw labelledErr;
+            }
+            return new ArrayList<>(bareKeys);
+        }
+    }
+
+    public static int keyCount(@Nullable final String accessoryJson) {
+        final JSONObject o = parse(accessoryJson);
+        if (o == null) {
+            return 0;
+        }
+        final JSONArray arr = o.optJSONArray("private_keys");
+        return arr == null ? 0 : arr.length();
+    }
+
+    private static void collectJsonKeys(
+            @Nullable final JSONObject obj,
+            final Function<String, byte[]> base64,
+            final Set<String> out) {
+        if (obj == null) {
+            return;
+        }
+        final String primary = obj.optString("privateKey", "");
+        if (!primary.isEmpty()) {
+            final String hex = decodeKeyToHex(primary, base64);
+            if (hex != null) {
+                out.add(hex);
+            }
+        }
+        for (String arrKey : new String[]{"additionalKeys", "private_keys"}) {
+            final JSONArray arr = obj.optJSONArray(arrKey);
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    final String item = arr.optString(i, "");
+                    if (!item.isEmpty()) {
+                        final String hex = decodeKeyToHex(item, base64);
+                        if (hex != null) {
+                            out.add(hex);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Nullable
+    private static String decodeKeyToHex(
+            final String token,
+            final Function<String, byte[]> base64) {
+        final String clean = token.trim();
+        if (clean.length() == 56 && clean.matches("[0-9a-fA-F]{56}")) {
+            return clean.toLowerCase(Locale.ROOT);
+        }
+        try {
+            final byte[] raw = base64.apply(clean);
+            if (raw != null && raw.length == 28) {
+                return toHex(raw);
+            }
+        } catch (final Exception ignored) {
+            // Invalid token.
+        }
+        return null;
     }
 
     public static String newOpenHaystack(final String id, final String name, final List<String> privateKeysHex) {

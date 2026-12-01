@@ -1096,4 +1096,9 @@ public class BeaconRepository {
             return Optional.ofNullable(record);
         }).subscribeOn(Schedulers.io());
     }
+
+    public Completable forceUpdateAccessoryJson(final String beaconId, final String accessoryJson) {
+        return Completable.fromRunnable(() -> db.ownedBeaconDao().updateAccessoryJson(beaconId, accessoryJson))
+                .subscribeOn(Schedulers.io());
+    }
 }

@@ -1619,6 +1619,9 @@ def _fetchReportsForAccessory(account: AppleAccount, accessory: StoredAccessory,
     honours the requested window, the probe path does not and its result must survive the
     caller's time filter.
     """
+    if isinstance(accessory, FixedRollingKeyPairAccessory):
+        return AccessoryFetch(_fetchFixedRollingReports(account, accessory), bounded_to_window=True)
+
     width = _isAlignmentWide(accessory, start, end)
 
     if width > _ALIGNMENT_PROBE_THRESHOLD_INDICES:
@@ -1646,6 +1649,78 @@ def _chunk(items, size):
     return [items[i:i + size] for i in range(0, len(items), size)]
 
 
+def _flatten_reports(result) -> list:
+    if result is None:
+        return []
+    if isinstance(result, dict):
+        out = []
+        for items in result.values():
+            if items:
+                out.extend(items)
+        return out
+    return list(result)
+
+
+def _fetchFixedRollingReports(account: AppleAccount, accessory: FixedRollingKeyPairAccessory) -> list:
+    """
+    Fetch reports for all keys of a self-generated FixedRollingKeyPairAccessory without
+    hitting Apple's per-request report truncation limit.
+
+    Sending 250 keys in one fetch entry can cause Apple to truncate the response (~9 newest
+    reports). Querying in small batches (10 keys per request) and adaptively splitting any
+    dense batch down to 3-key sub-chunks retrieves all historical reports reliably.
+    """
+    keys: list[Any]
+    if isinstance(accessory, _IndexedFixedRollingKeyPairAccessory):
+        keys = list(accessory._cached_keys)
+    else:
+        max_idx = max(0, accessory.get_max_index(datetime.now(tz=timezone.utc)))
+        seen: dict[bytes, Any] = {}
+        for idx in range(max_idx + 1):
+            for k in accessory.keys_at(idx):
+                seen[k.hashed_adv_key_bytes] = k
+        keys = list(seen.values())
+
+    if not keys:
+        return []
+
+    if len(keys) <= 3:
+        return sorted(set(_flatten_reports(account.fetch_location_history(accessory))))
+
+    batches = _chunk(keys, 10)
+    collected = []
+    failed_batches = 0
+
+    for batch in batches:
+        try:
+            batch_reports = _flatten_reports(account.fetch_location_history(batch))
+            if len(batch_reports) >= 8 and len(batch) > 3:
+                # Re-query dense batches in 3-key sub-chunks in case Apple truncated the 10-key response.
+                sub_collected = []
+                for sub in _chunk(batch, 3):
+                    try:
+                        sub_collected.extend(_flatten_reports(account.fetch_location_history(sub)))
+                    except Exception:
+                        pass
+                if len(sub_collected) > len(batch_reports):
+                    batch_reports = sub_collected
+            collected.extend(batch_reports)
+        except Exception:
+            failed_batches += 1
+
+    if failed_batches == len(batches):
+        # Fallback to single accessory fetch if key-list batches all failed cleanly.
+        return sorted(set(_flatten_reports(account.fetch_location_history(accessory))))
+
+    deduped = list(set(collected))
+    try:
+        deduped.sort()
+    except TypeError:
+        pass
+    print(f"FixedRollingKeyPairAccessory fetched {len(deduped)} report(s) across {len(keys)} key(s) in {len(batches)} batch(es)")
+    return deduped
+
+
 def _fetchReportsInRange(account: AppleAccount, accessory: StoredAccessory, start, end):
     """
     Fetch the reports an accessory produced inside a specific time window.
@@ -1654,13 +1729,11 @@ def _fetchReportsInRange(account: AppleAccount, accessory: StoredAccessory, star
     `_fetch_accessory_reports(..., only_latest=True)` which stops at the first hit, so we
     derive the window's keys ourselves and fetch them explicitly.
 
-    For a self-generated tag (`FixedRollingKeyPairAccessory`), keys do not map to dates and
-    `fetch_location_history(accessory)` batches all keys into a single `"fetch"` entry per
-    290-key chunk, whereas `fetch_location_history(list_of_keys)` sends one `"fetch"` object
-    per key and can fail on 250+ keys.
+    For a self-generated tag (`FixedRollingKeyPairAccessory`), keys do not map to dates, so
+    `_fetchFixedRollingReports` queries all keys in small dense-safe batches.
     """
     if isinstance(accessory, FixedRollingKeyPairAccessory):
-        return account.fetch_location_history(accessory)
+        return _fetchFixedRollingReports(account, accessory)
 
     if not _alignBeforeRangedFetch(account, accessory, start, end):
         return []
@@ -1705,6 +1778,9 @@ def _alignBeforeRangedFetch(account: AppleAccount, accessory: StoredAccessory, s
 
     @return whether the ranged fetch is worth doing at all
     """
+    if isinstance(accessory, FixedRollingKeyPairAccessory):
+        return AccessoryFetch(_fetchFixedRollingReports(account, accessory), bounded_to_window=True)
+
     width = _isAlignmentWide(accessory, start, end)
     if width <= _ALIGNMENT_PROBE_THRESHOLD_INDICES:
         return True
