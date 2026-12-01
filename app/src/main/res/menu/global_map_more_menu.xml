@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <item
+        android:id="@+id/my_devices"
+        android:title="@string/my_devices" />
+
+    <!-- One entry; what to import is chosen in ImportChooser, shared with My Devices -->
+    <item
+        android:id="@+id/do_import"
+        android:title="@string/do_import" />
+
+    <item
+        android:id="@+id/settings"
+        android:title="@string/settings" />
+
+    <item
+        android:id="@+id/information"
+        android:title="@string/information" />
+
+    <item
+        android:id="@+id/export_logs"
+        android:title="@string/export_logs" />
+</menu>
