@@ -9,31 +9,31 @@ public class MapProviderFactoryTest {
     private static final String A_REAL_KEY = "AIzaSyExampleExampleExampleExample123";
 
     @Test
-    public void googleWithARealKeyStaysGoogle() {
-        assertEquals(MapProviderFactory.PROVIDER_GOOGLE,
+    public void googleDefaultsToKeylessAmapProvider() {
+        assertEquals(MapProviderFactory.PROVIDER_AMAP,
                 MapProviderFactory.providerFor(MapProviderFactory.PROVIDER_GOOGLE, A_REAL_KEY));
     }
 
     @Test
-    public void googleWithoutAUsableKeyFallsBackToOpenStreetMap() {
+    public void googleWithoutAUsableKeyUsesKeylessAmapProvider() {
         for (final String key : new String[]{null, "", "  ", "DEFAULT_API_KEY", "maps_key_default_value"}) {
-            assertEquals("key: " + key, MapProviderFactory.PROVIDER_OSM,
+            assertEquals("key: " + key, MapProviderFactory.PROVIDER_AMAP,
                     MapProviderFactory.providerFor(MapProviderFactory.PROVIDER_GOOGLE, key));
         }
     }
 
-    /** create() turns an unset or unknown provider into Google, so those need the key too. */
     @Test
-    public void anUnsetOrUnknownProviderIsTreatedAsGoogle() {
-        assertEquals(MapProviderFactory.PROVIDER_OSM,
+    public void anUnsetOrUnknownProviderUsesKeylessAmapProvider() {
+        assertEquals(MapProviderFactory.PROVIDER_AMAP,
                 MapProviderFactory.providerFor(null, "DEFAULT_API_KEY"));
-        assertEquals(MapProviderFactory.PROVIDER_OSM,
+        assertEquals(MapProviderFactory.PROVIDER_AMAP,
                 MapProviderFactory.providerFor("bing", null));
-        assertEquals("bing", MapProviderFactory.providerFor("bing", A_REAL_KEY));
+        assertEquals(MapProviderFactory.PROVIDER_AMAP,
+                MapProviderFactory.providerFor("bing", A_REAL_KEY));
     }
 
     @Test
-    public void otherProvidersNeverDependOnTheGoogleKey() {
+    public void amapAndOsmArePreservedWithoutGoogleKey() {
         assertEquals(MapProviderFactory.PROVIDER_AMAP,
                 MapProviderFactory.providerFor(MapProviderFactory.PROVIDER_AMAP, null));
         assertEquals(MapProviderFactory.PROVIDER_OSM,

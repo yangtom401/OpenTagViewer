@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no" />
+  <title>Map</title>
+  <link rel="stylesheet" href="file:///android_asset/map/leaflet.css" />
+  <style>
+    html, body, #map {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #e5e7eb;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    html.dark, html.dark body, html.dark #map {
+      background: #0d1118;
+    }
+    html.dark .leaflet-tile-pane {
+      filter: invert(90%) hue-rotate(180deg) brightness(95%) contrast(90%) saturate(75%);
+    }
+    html.dark.is-sat .leaflet-tile-pane {
+      filter: brightness(78%) contrast(106%) saturate(88%);
+    }
+    .leaflet-control-attribution {
+      display: none !important;
+    }
+    .layer-bar {
+      position: fixed;
+      top: 10px;
+      right: 10px;
+      z-index: 900;
+      display: flex;
+      gap: 4px;
+      background: rgba(255, 255, 255, 0.9);
+      backdrop-filter: blur(8px);
+      border-radius: 10px;
+      padding: 4px;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16);
+    }
+    html.dark .layer-bar {
+      background: rgba(18, 24, 34, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    .layer-btn {
+      border: 0;
+      background: transparent;
+      color: #374151;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 5px 8px;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+    html.dark .layer-btn {
+      color: #cbd5e1;
+    }
+    .layer-btn.active {
+      background: #2563eb;
+      color: #fff;
+    }
+    .custom-pin {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      border: 2.5px solid #fff;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.35);
+    }
+    .my-loc-dot {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #2563eb;
+      border: 3px solid #fff;
+      box-shadow: 0 0 0 6px rgba(37, 99, 235, 0.25);
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div class="layer-bar" id="layerBar">
+    <button class="layer-btn active" data-layer="amap_vec" onclick="switchLayer('amap_vec')">高德</button>
+    <button class="layer-btn" data-layer="amap_sat" onclick="switchLayer('amap_sat')">卫星</button>
+    <button class="layer-btn" data-layer="esri_vec" onclick="switchLayer('esri_vec')">Esri</button>
+    <button class="layer-btn" data-layer="osm_de" onclick="switchLayer('osm_de')">OSM</button>
+  </div>
+  <script src="file:///android_asset/map/leaflet.js"></script>
+  <script>
+    (function () {
+      var A = 6378245.0;
+      var EE = 0.00669342162296594323;
+      function outOfChina(lat, lng) {
+        return lng < 72.004 || lng > 137.8347 || lat < 0.8293 || lat > 55.8271;
+      }
+      function tLat(x, y) {
+        var r = -100 + 2 * x + 3 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * Math.sqrt(Math.abs(x));
+        r += (20 * Math.sin(6 * x * Math.PI) + 20 * Math.sin(2 * x * Math.PI)) * 2 / 3;
+        r += (20 * Math.sin(y * Math.PI) + 40 * Math.sin(y / 3 * Math.PI)) * 2 / 3;
+        r += (160 * Math.sin(y / 12 * Math.PI) + 320 * Math.sin(y * Math.PI / 30)) * 2 / 3;
+        return r;
+      }
+      function tLng(x, y) {
+        var r = 300 + x + 2 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * Math.sqrt(Math.abs(x));
+        r += (20 * Math.sin(6 * x * Math.PI) + 20 * Math.sin(2 * x * Math.PI)) * 2 / 3;
+        r += (20 * Math.sin(x * Math.PI) + 40 * Math.sin(x / 3 * Math.PI)) * 2 / 3;
+        r += (150 * Math.sin(x / 12 * Math.PI) + 300 * Math.sin(x / 30 * Math.PI)) * 2 / 3;
+        return r;
+      }
+      function wgsToGcj(lat, lng) {
+        if (outOfChina(lat, lng)) return [lat, lng];
+        var dLat = tLat(lng - 105.0, lat - 35.0);
+        var dLng = tLng(lng - 105.0, lat - 35.0);
+        var rad = lat / 180.0 * Math.PI;
+        var magic = Math.sin(rad);
+        magic = 1 - EE * magic * magic;
+        var sq = Math.sqrt(magic);
+        dLat = (dLat * 180.0) / ((A * (1 - EE)) / (magic * sq) * Math.PI);
+        dLng = (dLng * 180.0) / (A / sq * Math.cos(rad) * Math.PI);
+        return [lat + dLat, lng + dLng];
+      }
+      function gcjToWgs(lat, lng) {
+        if (outOfChina(lat, lng)) return [lat, lng];
+        var p = wgsToGcj(lat, lng);
+        return [lat * 2 - p[0], lng * 2 - p[1]];
+      }
+
+      var map = L.map('map', {
+        center: [35.0, 105.0],
+        zoom: 4,
+        zoomControl: false,
+        attributionControl: false
+      });
+
+      var layers = {
+        amap_vec: {
+          gcj: true,
+          sat: false,
+          group: L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', {
+            subdomains: ['1', '2', '3', '4'],
+            maxZoom: 19
+          })
+        },
+        amap_sat: {
+          gcj: true,
+          sat: true,
+          group: L.layerGroup([
+            L.tileLayer('https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}', {
+              subdomains: ['1', '2', '3', '4'],
+              maxZoom: 19
+            }),
+            L.tileLayer('https://wprd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&ltype=11&x={x}&y={y}&z={z}', {
+              subdomains: ['1', '2', '3', '4'],
+              maxZoom: 19
+            })
+          ])
+        },
+        esri_vec: {
+          gcj: false,
+          sat: false,
+          group: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+            maxZoom: 19
+          })
+        },
+        osm_de: {
+          gcj: false,
+          sat: false,
+          group: L.tileLayer('https://tile.openstreetmap.de/{z}/{x}/{y}.png', {
+            maxZoom: 19
+          })
+        }
+      };
+
+      var currentLayerKey = 'amap_vec';
+      layers[currentLayerKey].group.addTo(map);
+
+      function toMapLatLng(lat, lng) {
+        return layers[currentLayerKey].gcj ? wgsToGcj(lat, lng) : [lat, lng];
+      }
+      function fromMapLatLng(lat, lng) {
+        return layers[currentLayerKey].gcj ? gcjToWgs(lat, lng) : [lat, lng];
+      }
+
+      var markers = {};
+      var polylines = {};
+      var myLocMarker = null;
+      var myLocWgs = null;
+
+      function redrawAllCoords() {
+        Object.keys(markers).forEach(function (id) {
+          var item = markers[id];
+          var pt = toMapLatLng(item.wgsLat, item.wgsLng);
+          item.layer.setLatLng(pt);
+        });
+        Object.keys(polylines).forEach(function (id) {
+          var item = polylines[id];
+          item.layer.setLatLngs(item.wgsPoints.map(function (p) { return toMapLatLng(p[0], p[1]); }));
+        });
+        if (myLocMarker && myLocWgs) {
+          myLocMarker.setLatLng(toMapLatLng(myLocWgs[0], myLocWgs[1]));
+        }
+      }
+
+      window.switchLayer = function (key) {
+        if (!layers[key] || key === currentLayerKey) return;
+        var prevGcj = layers[currentLayerKey].gcj;
+        var center = map.getCenter();
+        var wgsCenter = prevGcj ? gcjToWgs(center.lat, center.lng) : [center.lat, center.lng];
+        map.removeLayer(layers[currentLayerKey].group);
+        currentLayerKey = key;
+        layers[currentLayerKey].group.addTo(map);
+        document.documentElement.classList.toggle('is-sat', !!layers[currentLayerKey].sat);
+        document.querySelectorAll('.layer-btn').forEach(function (b) {
+          b.classList.toggle('active', b.getAttribute('data-layer') === key);
+        });
+        var nextCenter = toMapLatLng(wgsCenter[0], wgsCenter[1]);
+        map.setView(nextCenter, map.getZoom(), { animate: false });
+        redrawAllCoords();
+      };
+
+      window.MapBridgeApi = {
+        setDark: function (isDark) {
+          document.documentElement.classList.toggle('dark', !!isDark);
+        },
+        addMarker: function (m) {
+          if (markers[m.id]) {
+            map.removeLayer(markers[m.id].layer);
+            delete markers[m.id];
+          }
+          var icon;
+          if (m.iconBase64) {
+            var w = m.iconW || 36;
+            var h = m.iconH || 36;
+            icon = L.icon({
+              iconUrl: 'data:image/png;base64,' + m.iconBase64,
+              iconSize: [w, h],
+              iconAnchor: [Math.round(w / 2), h]
+            });
+          } else {
+            var color = m.color || '#2563eb';
+            icon = L.divIcon({
+              className: '',
+              html: '<div class="custom-pin" style="background:' + color + '"></div>',
+              iconSize: [18, 18],
+              iconAnchor: [9, 9]
+            });
+          }
+          var pt = toMapLatLng(m.lat, m.lng);
+          var mk = L.marker(pt, {
+            icon: icon,
+            opacity: m.visible === false ? 0 : (typeof m.alpha === 'number' ? m.alpha : 1),
+            zIndexOffset: Math.round((m.zIndex || 0) * 100)
+          });
+          if (m.title || m.snippet) {
+            mk.bindTooltip((m.title || '') + (m.snippet ? '<br/>' + m.snippet : ''), { direction: 'top' });
+          }
+          mk.on('click', function (ev) {
+            if (ev && ev.originalEvent) L.DomEvent.stopPropagation(ev.originalEvent);
+            if (window.AndroidMapBridge) window.AndroidMapBridge.onMarkerClick(String(m.id));
+          });
+          mk.addTo(map);
+          markers[m.id] = { layer: mk, wgsLat: m.lat, wgsLng: m.lng };
+        },
+        removeMarker: function (id) {
+          if (markers[id]) {
+            map.removeLayer(markers[id].layer);
+            delete markers[id];
+          }
+        },
+        setMarkerZIndex: function (id, z) {
+          if (markers[id]) {
+            markers[id].layer.setZIndexOffset(Math.round((z || 0) * 100));
+          }
+        },
+        clearMarkers: function () {
+          Object.keys(markers).forEach(function (id) {
+            map.removeLayer(markers[id].layer);
+          });
+          markers = {};
+        },
+        addPolyline: function (p) {
+          if (polylines[p.id]) {
+            map.removeLayer(polylines[p.id].layer);
+            delete polylines[p.id];
+          }
+          var latLngs = (p.points || []).map(function (pt) { return toMapLatLng(pt[0], pt[1]); });
+          var opts = {
+            color: p.color || '#2563eb',
+            weight: p.width || 4,
+            opacity: p.visible === false ? 0 : (typeof p.alpha === 'number' ? p.alpha : 0.9)
+          };
+          if (p.dotted) opts.dashArray = '6, 8';
+          var pl = L.polyline(latLngs, opts).addTo(map);
+          polylines[p.id] = { layer: pl, wgsPoints: p.points || [] };
+        },
+        removePolyline: function (id) {
+          if (polylines[id]) {
+            map.removeLayer(polylines[id].layer);
+            delete polylines[id];
+          }
+        },
+        clearPolylines: function () {
+          Object.keys(polylines).forEach(function (id) {
+            map.removeLayer(polylines[id].layer);
+          });
+          polylines = {};
+        },
+        clear: function () {
+          this.clearMarkers();
+          this.clearPolylines();
+        },
+        moveCamera: function (lat, lng, zoom, animate) {
+          var pt = toMapLatLng(lat, lng);
+          map.setView(pt, Math.max(2, Math.min(19, Math.round(zoom))), { animate: !!animate });
+          if (window.AndroidMapBridge) {
+            window.AndroidMapBridge.onCameraChanged(lat, lng, map.getZoom());
+          }
+        },
+        setMyLocation: function (visible, lat, lng) {
+          if (!visible) {
+            if (myLocMarker) {
+              map.removeLayer(myLocMarker);
+              myLocMarker = null;
+            }
+            return;
+          }
+          if (typeof lat === 'number' && typeof lng === 'number') {
+            myLocWgs = [lat, lng];
+            var pt = toMapLatLng(lat, lng);
+            if (!myLocMarker) {
+              myLocMarker = L.marker(pt, {
+                icon: L.divIcon({ className: '', html: '<div class="my-loc-dot"></div>', iconSize: [14, 14], iconAnchor: [7, 7] }),
+                interactive: false,
+                zIndexOffset: 2000
+              }).addTo(map);
+            } else {
+              myLocMarker.setLatLng(pt);
+            }
+          }
+        },
+        setPadding: function (top, bottom) {
+          var bar = document.getElementById('layerBar');
+          if (bar && typeof top === 'number') {
+            bar.style.top = Math.max(10, Math.round(top / (window.devicePixelRatio || 1)) + 8) + 'px';
+          }
+        }
+      };
+
+      map.on('click', function (ev) {
+        if (window.AndroidMapBridge) {
+          var wgs = fromMapLatLng(ev.latlng.lat, ev.latlng.lng);
+          window.AndroidMapBridge.onMapClick(wgs[0], wgs[1]);
+        }
+      });
+
+      map.on('moveend zoomend', function () {
+        if (window.AndroidMapBridge) {
+          var c = map.getCenter();
+          var wgs = fromMapLatLng(c.lat, c.lng);
+          window.AndroidMapBridge.onCameraChanged(wgs[0], wgs[1], map.getZoom());
+        }
+      });
+
+      if (window.AndroidMapBridge) {
+        window.AndroidMapBridge.onReady();
+      }
+    })();
+  </script>
+</body>
+</html>

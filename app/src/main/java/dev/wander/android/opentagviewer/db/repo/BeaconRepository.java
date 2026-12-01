@@ -1024,6 +1024,49 @@ public class BeaconRepository {
         }).subscribeOn(Schedulers.io());
     }
 
+    public Observable<Map<String, List<BeaconLocationReport>>> getLocationsInRange(
+            final List<String> beaconIds, final long unixStartTimeMS, final long unixEndTimeMS) {
+        return Observable.fromCallable(() -> {
+            Map<String, List<BeaconLocationReport>> out = new LinkedHashMap<>();
+            for (String beaconId : beaconIds) {
+                List<LocationReport> reports = db.locationReportDao()
+                        .getInTimeRange(beaconId, unixStartTimeMS, unixEndTimeMS);
+                out.put(beaconId, reports.stream().map(locationReport -> BeaconLocationReport.builder()
+                        .publishedAt(locationReport.publishedAt)
+                        .description(locationReport.description)
+                        .timestamp(locationReport.timestamp)
+                        .confidence(locationReport.confidence)
+                        .latitude(locationReport.latitude)
+                        .longitude(locationReport.longitude)
+                        .horizontalAccuracy(locationReport.horizontalAccuracy)
+                        .status(locationReport.status)
+                        .provenance(locationReport.provenance)
+                        .build()).collect(Collectors.toList()));
+            }
+            return out;
+        }).subscribeOn(Schedulers.io());
+    }
+
+    public Observable<Optional<BeaconLocationReport>> getLatestLocationReport(final String beaconId) {
+        return Observable.fromCallable(() -> {
+            LocationReport locationReport = db.locationReportDao().getLastFor(beaconId);
+            if (locationReport == null) {
+                return Optional.<BeaconLocationReport>empty();
+            }
+            return Optional.of(BeaconLocationReport.builder()
+                    .publishedAt(locationReport.publishedAt)
+                    .description(locationReport.description)
+                    .timestamp(locationReport.timestamp)
+                    .confidence(locationReport.confidence)
+                    .latitude(locationReport.latitude)
+                    .longitude(locationReport.longitude)
+                    .horizontalAccuracy(locationReport.horizontalAccuracy)
+                    .status(locationReport.status)
+                    .provenance(locationReport.provenance)
+                    .build());
+        }).subscribeOn(Schedulers.io());
+    }
+
     public Observable<List<DailyHistoryFetchRecord>> storeHistoryRecords(DailyHistoryFetchRecord... records) {
         return Observable.fromCallable(() -> {
             final var now = System.currentTimeMillis();

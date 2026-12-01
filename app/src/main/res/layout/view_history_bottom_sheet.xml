@@ -8,7 +8,7 @@
     android:layout_height="match_parent"
     app:backgroundTint="?android:attr/colorBackground"
     app:behavior_hideable="false"
-    app:behavior_peekHeight="74dp"
+    app:behavior_peekHeight="136dp"
     app:layout_behavior="com.google.android.material.bottomsheet.BottomSheetBehavior"
     app:shapeAppearance="?attr/shapeAppearanceCornerMedium">
 

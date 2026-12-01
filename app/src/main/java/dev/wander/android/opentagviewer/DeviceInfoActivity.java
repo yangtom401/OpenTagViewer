@@ -58,6 +58,7 @@ import dev.wander.android.opentagviewer.ble.BlePermissions;
 import dev.wander.android.opentagviewer.ble.BleSoundTriggerPhase;
 import dev.wander.android.opentagviewer.ble.BleSoundTriggerResult;
 import dev.wander.android.opentagviewer.ble.BleSoundTriggerUpdate;
+import dev.wander.android.opentagviewer.ble.FindMyAdvertisement;
 import dev.wander.android.opentagviewer.ble.NearbyTagLabel;
 import dev.wander.android.opentagviewer.ble.NearbyTagSighting;
 import dev.wander.android.opentagviewer.ble.NearbyTagSightings;
@@ -332,6 +333,17 @@ public class DeviceInfoActivity extends AppCompatActivity
         binding.setBatteryLevel(BatteryLevelDescription.describe(
                         this, this.beaconInformation.getBatteryLevel())
                 + "\n" + this.getString(R.string.battery_level_icloud_only));
+        if (this.beaconInformation.getBatteryLevel() == BatteryLevelDescription.UNKNOWN) {
+            var reportBattery = this.beaconRepo.getLatestLocationReport(this.beaconId)
+                    .observeOn(AndroidSchedulers.mainThread())
+                    .subscribe(opt -> opt.ifPresent(report -> {
+                        final FindMyAdvertisement.BatteryLevel level =
+                                FindMyAdvertisement.batteryLevelOf((int) report.getStatus());
+                        final String label = this.getString(NearbyTagLabel.shortBatteryLabel(level));
+                        this.binding.setBatteryLevel(
+                                label + " (" + LocationReportFields.status(report.getStatus()) + ")");
+                    }), err -> Log.w(TAG, "Could not read latest report battery", err));
+        }
         binding.setDeviceModel(this.beaconInformation.getModel());
         binding.setPairingDate(this.beaconInformation.getPairingDate());
         binding.setProductId(this.beaconInformation.getProductId() + "");

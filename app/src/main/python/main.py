@@ -1650,34 +1650,18 @@ def _fetchReportsInRange(account: AppleAccount, accessory: StoredAccessory, star
     """
     Fetch the reports an accessory produced inside a specific time window.
 
-    `fetch_location_history(accessory)` cannot do this. For a rolling-key accessory it calls
-    `_fetch_accessory_reports(..., only_latest=True)`, which walks backwards from *now* and
-    returns as soon as the first batch of keys yields anything - roughly the last day, since
-    an AirTag steps its index every 15 minutes and Apple takes ~290 keys per request. It also
-    takes no date range at all: 0.9.x removed the range parameters that 0.7.6 had.
+    For a rolling-key accessory (`FindMyAccessory`), `fetch_location_history(accessory)` calls
+    `_fetch_accessory_reports(..., only_latest=True)` which stops at the first hit, so we
+    derive the window's keys ourselves and fetch them explicitly.
 
-    So asking for last Tuesday returned today's reports, which the caller then filtered away
-    to nothing. The history screen showed data for today and empty days behind it, for every
-    tag, with no error anywhere.
-
-    What the library does expose is the two halves needed to do it properly:
-
-      * `accessory.keys_between(start, end)` yields `(index, key)` for exactly the window,
-        both primary and secondary, already de-duplicated
-      * `fetch_location_history(list_of_keys)` batches plain keys into a single request and
-        decrypts what comes back
-
-    So we generate the window's keys ourselves, ask for those, and update the accessory's
-    alignment from each report - `keys_between` tells us which index a key belongs to, which
-    is the piece `_fetch_key_reports` cannot know and therefore does not do.
-
-    Ordering note: alignment is established *before* generating keys, not after. An accessory
-    with no alignment spans a huge index range, so `keys_between` would yield tens of
-    thousands of keys for a single day. One `fetch_location` collapses that first. This is the
-    opposite order to `_fetchReportsForAccessory`, and deliberately so: there, a probe was
-    wasted work because the caller only wanted the latest report anyway; here the range is the
-    whole point, so the probe pays for itself.
+    For a self-generated tag (`FixedRollingKeyPairAccessory`), keys do not map to dates and
+    `fetch_location_history(accessory)` batches all keys into a single `"fetch"` entry per
+    290-key chunk, whereas `fetch_location_history(list_of_keys)` sends one `"fetch"` object
+    per key and can fail on 250+ keys.
     """
+    if isinstance(accessory, FixedRollingKeyPairAccessory):
+        return account.fetch_location_history(accessory)
+
     if not _alignBeforeRangedFetch(account, accessory, start, end):
         return []
 

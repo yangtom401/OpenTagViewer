@@ -1899,3 +1899,22 @@ def test_a_secondary_match_reports_no_drift(capsys):
 
     assert _ble_drift_lines(capsys) == []
 
+
+def test_fetch_reports_in_range_batches_fixed_rolling_key_accessory():
+    acc = main.accessoryFromJson(json.dumps(_CUSTOM_ACCESSORY))
+    assert isinstance(acc, main.FixedRollingKeyPairAccessory)
+    called_with = []
+
+    class _FakeAccount:
+        def fetch_location_history(self, target):
+            called_with.append(target)
+            return ["ok-report"]
+
+    now = datetime.now(timezone.utc)
+    res = main._fetchReportsInRange(
+        _FakeAccount(), acc, now - timedelta(hours=24), now)
+
+    assert res == ["ok-report"]
+    assert called_with == [acc]
+
+

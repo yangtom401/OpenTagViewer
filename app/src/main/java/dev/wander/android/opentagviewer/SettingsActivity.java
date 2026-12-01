@@ -606,18 +606,6 @@ public class SettingsActivity extends AppCompatActivity {
                         String selectedProvider = checkedItemPosition == 0 ? "google"
                                 : checkedItemPosition == 1 ? "amap" : "osm";
                         Log.d(TAG, "Selected map provider: " + selectedProvider);
-
-                        // AMap ships with no key: they are issued per developer account and
-                        // bound to a package name and signing fingerprint, so each user
-                        // brings their own. Selecting it without one would leave a blank map
-                        // and no explanation, so gate the change on having a key and take
-                        // the user straight to entering one.
-                        if ("amap".equals(selectedProvider) && !this.currentSettings.hasAmapApiKey()) {
-                            Toast.makeText(this, R.string.amap_key_required, Toast.LENGTH_LONG).show();
-                            this.onClickEditAmapApiKey(selectedProvider);
-                            return;
-                        }
-
                         this.updateMapProvider(selectedProvider);
                     }
                 })
@@ -641,12 +629,7 @@ public class SettingsActivity extends AppCompatActivity {
             this.saveSettings();
 
             if (enteredKey == null) {
-                // Without a key AMap cannot render anything, so fall back rather than
-                // leaving a provider selected that will only ever show a blank map.
                 Toast.makeText(this, R.string.amap_key_cleared, Toast.LENGTH_SHORT).show();
-                if ("amap".equals(this.currentSettings.getMapProvider())) {
-                    this.updateMapProvider("google");
-                }
                 return;
             }
 

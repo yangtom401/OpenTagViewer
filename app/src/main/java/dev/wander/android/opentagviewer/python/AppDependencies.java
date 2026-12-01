@@ -26,6 +26,7 @@ import dev.wander.android.opentagviewer.db.repo.model.UserSettings;
 import dev.wander.android.opentagviewer.db.room.OpenTagViewerDatabase;
 import dev.wander.android.opentagviewer.service.web.AnisetteServerTesterService;
 import dev.wander.android.opentagviewer.util.android.AddressLookup;
+import dev.wander.android.opentagviewer.util.android.AmapFreeAddressLookup;
 import dev.wander.android.opentagviewer.util.history.HistoryArchiveImporter;
 import dev.wander.android.opentagviewer.util.history.HistoryImporter;
 
@@ -157,7 +158,7 @@ public final class AppDependencies {
      * that screen's context and the current locale.
      */
     private static BiFunction<Context, Locale, AddressLookup> geocoderFactory =
-            (context, locale) -> AddressLookup.through(new Geocoder(context, locale));
+            AmapFreeAddressLookup::withFallback;
 
     public static AddressLookup geocoder(final Context context, final Locale locale) {
         return geocoderFactory.apply(context, locale);
@@ -311,7 +312,6 @@ public final class AppDependencies {
         historyImporterFactory = context -> new HistoryImporter(
                 OpenTagViewerDatabase.getInstance(context.getApplicationContext()));
         icloudFactory = AppDependencies::openRealICloud;
-        geocoderFactory = (context, locale) ->
-                AddressLookup.through(new Geocoder(context, locale));
+        geocoderFactory = AmapFreeAddressLookup::withFallback;
     }
 }

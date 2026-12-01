@@ -1,0 +1,1787 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no,viewport-fit=cover" />
+  <title>OpenTagViewer</title>
+  <link rel="stylesheet" href="file:///android_asset/map/leaflet.css" />
+  <style>
+    :root {
+      --safe-top: 28px;
+      --safe-bottom: 12px;
+      --bg: #f1f5f9;
+      --surface: rgba(255, 255, 255, 0.94);
+      --surface-solid: #ffffff;
+      --surface-2: #f8fafc;
+      --text: #0f172a;
+      --text-2: #475569;
+      --text-3: #94a3b8;
+      --border: rgba(15, 23, 42, 0.1);
+      --accent: #2563eb;
+      --accent-soft: rgba(37, 99, 235, 0.12);
+      --green: #16a34a;
+      --green-soft: rgba(22, 163, 74, 0.14);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.14);
+      --red: #dc2626;
+      --red-soft: rgba(220, 38, 38, 0.14);
+      --shadow: 0 8px 28px rgba(15, 23, 42, 0.14);
+      --tabbar-h: 58px;
+      --sheet-h: 285px;
+    }
+
+    html.dark {
+      --bg: #0b1120;
+      --surface: rgba(17, 24, 39, 0.92);
+      --surface-solid: #111827;
+      --surface-2: #1e293b;
+      --text: #f1f5f9;
+      --text-2: #cbd5e1;
+      --text-3: #64748b;
+      --border: rgba(255, 255, 255, 0.1);
+      --accent: #3b82f6;
+      --accent-soft: rgba(59, 130, 246, 0.2);
+      --green: #22c55e;
+      --green-soft: rgba(34, 197, 94, 0.18);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.18);
+      --red: #ef4444;
+      --red-soft: rgba(239, 68, 68, 0.18);
+      --shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+      font-size: 13px;
+      user-select: none;
+    }
+
+    #map {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+      background: var(--bg);
+    }
+
+    html.dark .leaflet-tile-pane {
+      filter: invert(90%) hue-rotate(180deg) brightness(95%) contrast(92%) saturate(78%);
+    }
+
+    html.dark.is-sat .leaflet-tile-pane {
+      filter: brightness(78%) contrast(106%) saturate(88%);
+    }
+
+    .leaflet-control-attribution {
+      display: none !important;
+    }
+
+    /* Top HUD */
+    .top-hud {
+      position: fixed;
+      top: calc(var(--safe-top) + 8px);
+      left: 12px;
+      right: 12px;
+      z-index: 700;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      pointer-events: none;
+    }
+
+    .top-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .hud-pill {
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      background: var(--surface);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 6px 12px;
+      box-shadow: var(--shadow);
+      color: var(--text);
+      font-weight: 600;
+      min-height: 38px;
+      max-width: 62vw;
+    }
+
+    .hud-actions {
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .icon-btn {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      backdrop-filter: blur(12px);
+      color: var(--text);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: var(--shadow);
+      cursor: pointer;
+      padding: 0;
+    }
+
+    .icon-btn:active, .hud-pill:active, .btn:active {
+      transform: scale(0.96);
+    }
+
+    .icon-btn.spinning svg {
+      animation: spin 1s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--green);
+      flex-shrink: 0;
+    }
+
+    .status-dot.stale { background: var(--amber); }
+    .status-dot.none { background: var(--text-3); }
+
+    .truncate {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* Layer strip */
+    .layer-strip {
+      pointer-events: auto;
+      display: inline-flex;
+      align-self: flex-end;
+      gap: 3px;
+      background: var(--surface);
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 3px;
+      box-shadow: var(--shadow);
+    }
+
+    .layer-chip {
+      border: 0;
+      background: transparent;
+      color: var(--text-2);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 5px 9px;
+      border-radius: 9px;
+      cursor: pointer;
+    }
+
+    .layer-chip.active {
+      background: var(--accent);
+      color: #fff;
+    }
+
+    /* Quick track control bar floating above sheet */
+    .track-float-bar {
+      position: fixed;
+      left: 12px;
+      right: 12px;
+      bottom: calc(var(--sheet-h) + var(--tabbar-h) + var(--safe-bottom) + 10px);
+      z-index: 650;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: var(--surface);
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 7px 10px;
+      box-shadow: var(--shadow);
+      transition: bottom 0.22s ease;
+    }
+
+    .track-float-bar.visible {
+      display: flex;
+    }
+
+    .track-nav-btns {
+      display: inline-flex;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+
+    .mini-btn {
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      border-radius: 9px;
+      padding: 5px 9px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .mini-btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+
+    /* Locate & zoom floating buttons */
+    .map-fabs {
+      position: fixed;
+      right: 12px;
+      bottom: calc(var(--sheet-h) + var(--tabbar-h) + var(--safe-bottom) + 14px);
+      z-index: 640;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      transition: bottom 0.22s ease;
+    }
+
+    .track-float-bar.visible ~ .map-fabs {
+      bottom: calc(var(--sheet-h) + var(--tabbar-h) + var(--safe-bottom) + 64px);
+    }
+
+    /* Custom Marker Pins (kim-jong-eun/tag inspired) */
+    .dev-pin-wrap {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .nav-glow {
+      position: absolute;
+      top: -6px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 52px;
+      height: 52px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(37, 99, 235, 0.38) 0%, rgba(37, 99, 235, 0) 72%);
+      animation: pulse-ring 2.2s ease-out infinite;
+      pointer-events: none;
+    }
+
+    @keyframes pulse-ring {
+      0% { transform: translateX(-50%) scale(0.75); opacity: 0.9; }
+      75% { transform: translateX(-50%) scale(1.35); opacity: 0; }
+      100% { transform: translateX(-50%) scale(1.35); opacity: 0; }
+    }
+
+    .dev-pin {
+      position: relative;
+      width: 38px;
+      height: 38px;
+      border-radius: 50% 50% 50% 6px;
+      transform: rotate(-45deg);
+      background: #2563eb;
+      border: 2.5px solid #ffffff;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.32);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .dev-pin.active {
+      background: #1d4ed8;
+      width: 42px;
+      height: 42px;
+      border-width: 3px;
+    }
+
+    .dev-pin-inner {
+      transform: rotate(45deg);
+      font-size: 17px;
+      line-height: 1;
+      color: #fff;
+      font-weight: 700;
+    }
+
+    .dev-pin-bat {
+      position: absolute;
+      top: -3px;
+      right: -3px;
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      border: 2px solid #fff;
+      background: #22c55e;
+      z-index: 3;
+    }
+
+    .dev-pin-label {
+      margin-top: 3px;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+      max-width: 130px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .track-step-dot {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #fff;
+      border: 2.5px solid #2563eb;
+      color: #1e40af;
+      font-size: 9px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.22);
+    }
+
+    .track-step-dot.cur {
+      width: 24px;
+      height: 24px;
+      background: #2563eb;
+      color: #fff;
+      border-color: #fff;
+      font-size: 10px;
+    }
+
+    .jump-arw {
+      width: 20px;
+      height: 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+    }
+
+    .my-loc-dot {
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: #2563eb;
+      border: 3px solid #fff;
+      box-shadow: 0 0 0 7px rgba(37, 99, 235, 0.25);
+    }
+
+    /* Draggable Bottom Sheet */
+    .bottom-sheet {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: calc(var(--tabbar-h) + var(--safe-bottom));
+      height: var(--sheet-h);
+      z-index: 680;
+      background: var(--surface);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border-top: 1px solid var(--border);
+      border-radius: 20px 20px 0 0;
+      box-shadow: 0 -6px 30px rgba(15, 23, 42, 0.14);
+      display: flex;
+      flex-direction: column;
+      transition: height 0.22s ease;
+    }
+
+    .bottom-sheet.dragging {
+      transition: none;
+    }
+
+    .sheet-grab-area {
+      padding: 9px 16px 6px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      cursor: ns-resize;
+      flex-shrink: 0;
+    }
+
+    .sheet-grab {
+      width: 38px;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--text-3);
+      opacity: 0.45;
+    }
+
+    .sheet-body {
+      flex: 1;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      padding: 2px 14px 14px;
+    }
+
+    /* Tab bar */
+    .tabbar {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: calc(var(--tabbar-h) + var(--safe-bottom));
+      padding-bottom: var(--safe-bottom);
+      z-index: 750;
+      background: var(--surface-solid);
+      border-top: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      align-items: center;
+    }
+
+    .tab-item {
+      border: 0;
+      background: transparent;
+      color: var(--text-3);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      height: var(--tabbar-h);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .tab-item.active {
+      color: var(--accent);
+    }
+
+    /* Cards & Components */
+    .hero-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+
+    .hero-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .avatar {
+      width: 42px;
+      height: 42px;
+      border-radius: 13px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 21px;
+      flex-shrink: 0;
+      font-weight: 700;
+    }
+
+    .hero-name {
+      font-size: 16px;
+      font-weight: 700;
+      line-height: 1.2;
+    }
+
+    .hero-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-top: 4px;
+      font-size: 11px;
+      color: var(--text-2);
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--surface-2);
+      color: var(--text-2);
+      border: 1px solid var(--border);
+    }
+
+    .badge.bat-full { background: var(--green-soft); color: var(--green); border-color: transparent; }
+    .badge.bat-med { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+    .badge.bat-low { background: var(--amber-soft); color: var(--amber); border-color: transparent; }
+    .badge.bat-crit { background: var(--red-soft); color: var(--red); border-color: transparent; }
+    .badge.ble { background: var(--green-soft); color: var(--green); border-color: transparent; }
+
+    .addr-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 13px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+    }
+
+    .addr-main {
+      font-size: 13.5px;
+      font-weight: 600;
+      line-height: 1.4;
+      color: var(--text);
+    }
+
+    .addr-sub {
+      margin-top: 4px;
+      font-size: 11px;
+      color: var(--text-2);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .action-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .btn {
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      border-radius: 12px;
+      padding: 9px 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      cursor: pointer;
+    }
+
+    .btn.primary {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+    }
+
+    .btn.ringing {
+      background: var(--red-soft);
+      color: var(--red);
+      border-color: var(--red);
+    }
+
+    .btn.disabled {
+      opacity: 0.45;
+    }
+
+    /* Device list tab */
+    .search-input {
+      width: 100%;
+      padding: 9px 12px;
+      border-radius: 11px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 13px;
+      outline: none;
+      margin-bottom: 10px;
+    }
+
+    .dev-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .dev-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 11px;
+      border-radius: 13px;
+      background: var(--surface-2);
+      border: 1.5px solid transparent;
+      cursor: pointer;
+    }
+
+    .dev-item.selected {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .dev-item-body {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .dev-item-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .dev-item-name {
+      font-weight: 700;
+      font-size: 13.5px;
+    }
+
+    .dev-item-addr {
+      margin-top: 3px;
+      font-size: 11.5px;
+      color: var(--text-2);
+    }
+
+    .dev-item-foot {
+      margin-top: 4px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--text-3);
+    }
+
+    /* Tracks tab */
+    .range-pills {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 8px;
+    }
+
+    .range-pill {
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text-2);
+      border-radius: 999px;
+      padding: 5px 11px;
+      font-size: 11.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    .range-pill.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+
+    .track-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 9px 10px;
+      border-radius: 11px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      margin-bottom: 6px;
+      cursor: pointer;
+    }
+
+    .track-row.active {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .track-num {
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: var(--accent);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+
+    /* Analytics tab */
+    .stat-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .stat-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 8px;
+      text-align: center;
+    }
+
+    .stat-val {
+      font-size: 17px;
+      font-weight: 800;
+      color: var(--accent);
+    }
+
+    .stat-lbl {
+      margin-top: 2px;
+      font-size: 10.5px;
+      color: var(--text-2);
+    }
+
+    .sec-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-2);
+      margin: 10px 0 6px;
+    }
+
+    .hour-bars {
+      display: flex;
+      align-items: flex-end;
+      gap: 2px;
+      height: 54px;
+      padding: 6px 8px 4px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+
+    .hour-bar {
+      flex: 1;
+      background: var(--accent);
+      border-radius: 3px 3px 0 0;
+      min-height: 3px;
+      opacity: 0.85;
+    }
+
+    .stay-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 11px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      margin-bottom: 6px;
+    }
+
+    /* Empty box */
+    .empty-box {
+      padding: 20px 14px;
+      text-align: center;
+      color: var(--text-2);
+      background: var(--surface-2);
+      border: 1px dashed var(--border);
+      border-radius: 14px;
+    }
+
+    /* Modal / Action sheet */
+    .modal-mask {
+      position: fixed;
+      inset: 0;
+      z-index: 900;
+      background: rgba(15, 23, 42, 0.48);
+      display: none;
+      align-items: flex-end;
+      justify-content: center;
+      padding-bottom: var(--safe-bottom);
+    }
+
+    .modal-mask.open {
+      display: flex;
+    }
+
+    .modal-card {
+      width: 100%;
+      max-width: 520px;
+      background: var(--surface-solid);
+      border-radius: 20px 20px 0 0;
+      padding: 16px;
+      box-shadow: 0 -10px 36px rgba(0, 0, 0, 0.28);
+    }
+
+    .modal-title {
+      font-size: 15px;
+      font-weight: 700;
+      margin-bottom: 12px;
+      text-align: center;
+    }
+
+    .menu-row {
+      width: 100%;
+      border: 0;
+      border-bottom: 1px solid var(--border);
+      background: transparent;
+      color: var(--text);
+      padding: 13px 6px;
+      font-size: 14px;
+      font-weight: 600;
+      text-align: left;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+    }
+
+    .menu-row:last-child { border-bottom: 0; }
+
+    .cancel-btn {
+      width: 100%;
+      margin-top: 10px;
+      border: 0;
+      background: var(--surface-2);
+      color: var(--text-2);
+      border-radius: 12px;
+      padding: 12px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <!-- Top Mobile HUD -->
+  <div class="top-hud">
+    <div class="top-row">
+      <button class="hud-pill" onclick="switchTab('devices')">
+        <span class="status-dot" id="hudDot"></span>
+        <span class="truncate" id="hudTitle">正在加载标签...</span>
+        <span style="font-size:11px;color:var(--text-3)">▾</span>
+      </button>
+      <div class="hud-actions">
+        <button class="icon-btn" id="btnRefresh" title="刷新定位" onclick="triggerRefresh()">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+        </button>
+        <button class="icon-btn" id="btnTheme" title="切换日夜主题" onclick="toggleTheme()">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+        <button class="icon-btn" id="btnMenu" title="更多功能" onclick="openMenuModal()">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="top-row" style="justify-content:flex-end;">
+      <div class="layer-strip">
+        <button class="layer-chip active" data-layer="amap_vec" onclick="switchLayer('amap_vec')">高德</button>
+        <button class="layer-chip" data-layer="amap_sat" onclick="switchLayer('amap_sat')">卫星</button>
+        <button class="layer-chip" data-layer="esri_vec" onclick="switchLayer('esri_vec')">Esri</button>
+        <button class="layer-chip" data-layer="osm_de" onclick="switchLayer('osm_de')">OSM</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Track Stepper Bar (shown when footprint is loaded on map) -->
+  <div class="track-float-bar" id="trackFloatBar">
+    <div style="min-width:0;flex:1;">
+      <div class="truncate" style="font-weight:700;font-size:12px;" id="trackFloatTitle">足迹回放</div>
+      <div class="truncate" style="font-size:11px;color:var(--text-2);" id="trackFloatSub">--</div>
+    </div>
+    <div class="track-nav-btns">
+      <button class="mini-btn" onclick="stepTrack(-1)">◀</button>
+      <button class="mini-btn primary" id="btnPlayTrack" onclick="togglePlayTrack()">▶</button>
+      <button class="mini-btn" onclick="stepTrack(1)">▶|</button>
+      <button class="mini-btn" onclick="clearTrackOverlay()">✕</button>
+    </div>
+  </div>
+
+  <!-- Map Recenter FAB -->
+  <div class="map-fabs">
+    <button class="icon-btn" title="定位手机位置" onclick="recenterPhone()">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/></svg>
+    </button>
+    <button class="icon-btn" title="居中当前标签" onclick="focusSelectedTag(true)">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg>
+    </button>
+  </div>
+
+  <!-- Draggable Bottom Sheet -->
+  <div class="bottom-sheet" id="bottomSheet">
+    <div class="sheet-grab-area" id="sheetGrab">
+      <div class="sheet-grab"></div>
+    </div>
+    <div class="sheet-body" id="sheetBody"></div>
+  </div>
+
+  <!-- Mobile Bottom Tabbar -->
+  <nav class="tabbar">
+    <button class="tab-item active" data-tab="board" onclick="switchTab('board')">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+      <span>看板</span>
+    </button>
+    <button class="tab-item" data-tab="devices" onclick="switchTab('devices')">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+      <span>设备</span>
+    </button>
+    <button class="tab-item" data-tab="tracks" onclick="switchTab('tracks')">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      <span>足迹</span>
+    </button>
+    <button class="tab-item" data-tab="stats" onclick="switchTab('stats')">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+      <span>分析</span>
+    </button>
+  </nav>
+
+  <!-- Navigation App Chooser Modal -->
+  <div class="modal-mask" id="navModal" onclick="if(event.target===this)closeNavModal()">
+    <div class="modal-card">
+      <div class="modal-title" id="navModalTitle">选择导航地图</div>
+      <button class="menu-row" onclick="launchExternalMap('amap')"><span>高德地图</span><span style="color:var(--accent)">推荐 ›</span></button>
+      <button class="menu-row" onclick="launchExternalMap('baidu')"><span>百度地图</span><span>›</span></button>
+      <button class="menu-row" onclick="launchExternalMap('geo')"><span>系统默认 / 其他地图</span><span>›</span></button>
+      <button class="cancel-btn" onclick="closeNavModal()">取消</button>
+    </div>
+  </div>
+
+  <!-- More Menu Modal -->
+  <div class="modal-mask" id="menuModal" onclick="if(event.target===this)closeMenuModal()">
+    <div class="modal-card">
+      <div class="modal-title">更多操作</div>
+      <button class="menu-row" onclick="closeMenuModal();callNative('openImport','chooser')"><span>➕ 导入标签 / 密钥 (.keys / .zip)</span><span>›</span></button>
+      <button class="menu-row" onclick="closeMenuModal();callNative('openMyDevices')"><span>📱 我的设备列表</span><span>›</span></button>
+      <button class="menu-row" onclick="closeMenuModal();openNativeHistory()"><span>🗓 原生按日历史视图</span><span>›</span></button>
+      <button class="menu-row" onclick="closeMenuModal();callNative('openSettings')"><span>⚙ 应用与账号设置</span><span>›</span></button>
+      <button class="menu-row" id="menuExportLogs" style="display:none;" onclick="closeMenuModal();callNative('exportLogs')"><span>📄 导出调试日志</span><span>›</span></button>
+      <button class="cancel-btn" onclick="closeMenuModal()">关闭</button>
+    </div>
+  </div>
+
+  <script src="file:///android_asset/map/leaflet.js"></script>
+  <script>
+    (function () {
+      // ===== WGS-84 <-> GCJ-02 exact math =====
+      var A = 6378245.0;
+      var EE = 0.00669342162296594323;
+      function outOfChina(lat, lng) {
+        return lng < 72.004 || lng > 137.8347 || lat < 0.8293 || lat > 55.8271;
+      }
+      function tLat(x, y) {
+        var r = -100 + 2 * x + 3 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * Math.sqrt(Math.abs(x));
+        r += (20 * Math.sin(6 * x * Math.PI) + 20 * Math.sin(2 * x * Math.PI)) * 2 / 3;
+        r += (20 * Math.sin(y * Math.PI) + 40 * Math.sin(y / 3 * Math.PI)) * 2 / 3;
+        r += (160 * Math.sin(y / 12 * Math.PI) + 320 * Math.sin(y * Math.PI / 30)) * 2 / 3;
+        return r;
+      }
+      function tLng(x, y) {
+        var r = 300 + x + 2 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * Math.sqrt(Math.abs(x));
+        r += (20 * Math.sin(6 * x * Math.PI) + 20 * Math.sin(2 * x * Math.PI)) * 2 / 3;
+        r += (20 * Math.sin(x * Math.PI) + 40 * Math.sin(x / 3 * Math.PI)) * 2 / 3;
+        r += (150 * Math.sin(x / 12 * Math.PI) + 300 * Math.sin(x / 30 * Math.PI)) * 2 / 3;
+        return r;
+      }
+      function wgsToGcj(lat, lng) {
+        if (outOfChina(lat, lng)) return [lat, lng];
+        var dLat = tLat(lng - 105.0, lat - 35.0);
+        var dLng = tLng(lng - 105.0, lat - 35.0);
+        var rad = lat / 180.0 * Math.PI;
+        var magic = Math.sin(rad);
+        magic = 1 - EE * magic * magic;
+        var sq = Math.sqrt(magic);
+        dLat = (dLat * 180.0) / ((A * (1 - EE)) / (magic * sq) * Math.PI);
+        dLng = (dLng * 180.0) / (A / sq * Math.cos(rad) * Math.PI);
+        return [lat + dLat, lng + dLng];
+      }
+      function gcjToWgs(lat, lng) {
+        if (outOfChina(lat, lng)) return [lat, lng];
+        var p = wgsToGcj(lat, lng);
+        return [lat * 2 - p[0], lng * 2 - p[1]];
+      }
+      function haversineM(lat1, lng1, lat2, lng2) {
+        var R = 6371000;
+        var p1 = lat1 * Math.PI / 180, p2 = lat2 * Math.PI / 180;
+        var dp = (lat2 - lat1) * Math.PI / 180, dl = (lng2 - lng1) * Math.PI / 180;
+        var a = Math.sin(dp / 2) * Math.sin(dp / 2) + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) * Math.sin(dl / 2);
+        return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+      }
+      function bearingDeg(p1, p2) {
+        var lat1 = p1[0] * Math.PI / 180, lat2 = p2[0] * Math.PI / 180;
+        var dLng = (p2[1] - p1[1]) * Math.PI / 180;
+        var y = Math.sin(dLng) * Math.cos(lat2);
+        var x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLng);
+        return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+      }
+
+      // ===== Leaflet Map + Layers (D:\APP\airtag\md\地图接口说明.md) =====
+      var map = L.map('map', {
+        center: [35.0, 105.0],
+        zoom: 4,
+        zoomControl: false,
+        attributionControl: false
+      });
+
+      var layers = {
+        amap_vec: {
+          gcj: true,
+          sat: false,
+          group: L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', {
+            subdomains: ['1', '2', '3', '4'],
+            maxZoom: 19
+          })
+        },
+        amap_sat: {
+          gcj: true,
+          sat: true,
+          group: L.layerGroup([
+            L.tileLayer('https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}', {
+              subdomains: ['1', '2', '3', '4'],
+              maxZoom: 19
+            }),
+            L.tileLayer('https://wprd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&ltype=11&x={x}&y={y}&z={z}', {
+              subdomains: ['1', '2', '3', '4'],
+              maxZoom: 19
+            })
+          ])
+        },
+        esri_vec: {
+          gcj: false,
+          sat: false,
+          group: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+            maxZoom: 19
+          })
+        },
+        osm_de: {
+          gcj: false,
+          sat: false,
+          group: L.tileLayer('https://tile.openstreetmap.de/{z}/{x}/{y}.png', {
+            maxZoom: 19
+          })
+        }
+      };
+
+      var currentLayer = 'amap_vec';
+      layers[currentLayer].group.addTo(map);
+
+      function toMapPt(lat, lng) {
+        return layers[currentLayer].gcj ? wgsToGcj(lat, lng) : [lat, lng];
+      }
+
+      // ===== Application State =====
+      var state = {
+        beacons: [],
+        selectedId: null,
+        tab: 'board',
+        search: '',
+        refreshing: false,
+        ringingId: null,
+        canRing: false,
+        showExportLogs: false,
+        dark: false,
+        phoneLoc: null,
+        trackRange: 'today',
+        tracks: [],
+        trackIdx: -1,
+        trackLoading: false,
+        playTimer: null,
+        initialCameraSet: false
+      };
+
+      var markerLayer = L.layerGroup().addTo(map);
+      var trackLayer = L.layerGroup().addTo(map);
+      var phoneMarker = null;
+
+      function esc(s) {
+        return String(s == null ? '' : s)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function relTime(ts) {
+        if (!ts) return '未知时间';
+        var diff = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+        if (diff < 60) return diff + '秒前';
+        if (diff < 3600) return Math.floor(diff / 60) + '分钟前';
+        if (diff < 86400) return Math.floor(diff / 3600) + '小时前';
+        return Math.floor(diff / 86400) + '天前';
+      }
+
+      function fmtTime(ts) {
+        if (!ts) return '--';
+        var d = new Date(ts);
+        var p = function (n) { return n < 10 ? '0' + n : '' + n; };
+        return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+      }
+
+      function batteryMeta(level) {
+        switch (level) {
+          case 'FULL': return { label: '满电', cls: 'bat-full', color: '#22c55e' };
+          case 'MEDIUM': return { label: '中等', cls: 'bat-med', color: '#3b82f6' };
+          case 'LOW': return { label: '偏低', cls: 'bat-low', color: '#f59e0b' };
+          case 'VERY_LOW': return { label: '极低', cls: 'bat-crit', color: '#ef4444' };
+          default: return { label: '电量未知', cls: '', color: '#94a3b8' };
+        }
+      }
+
+      function selectedBeacon() {
+        if (!state.beacons.length) return null;
+        var f = state.beacons.find(function (b) { return b.id === state.selectedId; });
+        return f || state.beacons[0];
+      }
+
+      window.callNative = function (fn) {
+        var bridge = window.AndroidDashboard;
+        if (!bridge || typeof bridge[fn] !== 'function') return;
+        var args = Array.prototype.slice.call(arguments, 1);
+        bridge[fn].apply(bridge, args);
+      };
+
+      window.switchLayer = function (key) {
+        if (!layers[key] || key === currentLayer) return;
+        var prevGcj = layers[currentLayer].gcj;
+        var c = map.getCenter();
+        var wgs = prevGcj ? gcjToWgs(c.lat, c.lng) : [c.lat, c.lng];
+        map.removeLayer(layers[currentLayer].group);
+        currentLayer = key;
+        layers[currentLayer].group.addTo(map);
+        document.documentElement.classList.toggle('is-sat', !!layers[currentLayer].sat);
+        document.querySelectorAll('.layer-chip').forEach(function (el) {
+          el.classList.toggle('active', el.getAttribute('data-layer') === key);
+        });
+        map.setView(toMapPt(wgs[0], wgs[1]), map.getZoom(), { animate: false });
+        renderMapMarkers();
+        renderTrackOverlay();
+        renderPhoneLoc();
+      };
+
+      window.toggleTheme = function () {
+        state.dark = !state.dark;
+        document.documentElement.classList.toggle('dark', state.dark);
+      };
+
+      window.triggerRefresh = function () {
+        state.refreshing = true;
+        document.getElementById('btnRefresh').classList.add('spinning');
+        callNative('refreshAll');
+      };
+
+      window.recenterPhone = function () {
+        callNative('recenterPhone');
+        if (state.phoneLoc) {
+          map.flyTo(toMapPt(state.phoneLoc[0], state.phoneLoc[1]), Math.max(map.getZoom(), 15), { duration: 0.45 });
+        }
+      };
+
+      window.focusSelectedTag = function (zoomIn) {
+        var b = selectedBeacon();
+        if (!b || !b.hasLocation) return;
+        var z = zoomIn ? Math.max(map.getZoom(), 16) : Math.max(map.getZoom(), 15);
+        map.flyTo(toMapPt(b.lat, b.lng), z, { duration: 0.4 });
+      };
+
+      window.selectBeacon = function (id, jump) {
+        var changed = state.selectedId !== id;
+        state.selectedId = id;
+        if (changed) {
+          clearTrackOverlay();
+        }
+        renderHud();
+        renderMapMarkers();
+        renderSheet();
+        if (jump !== false) {
+          focusSelectedTag(true);
+        }
+      };
+
+      window.switchTab = function (tab) {
+        state.tab = tab;
+        document.querySelectorAll('.tab-item').forEach(function (el) {
+          el.classList.toggle('active', el.getAttribute('data-tab') === tab);
+        });
+        if (tab === 'stats' || tab === 'tracks') {
+          setSheetPreset('tall');
+          if (!state.tracks.length && !state.trackLoading && selectedBeacon()) {
+            loadTracks(state.trackRange);
+          }
+        } else if (tab === 'devices') {
+          setSheetPreset('mid');
+        } else {
+          setSheetPreset('mid');
+        }
+        renderSheet();
+      };
+
+      window.loadTracks = function (rangeKey, forceRemote) {
+        var b = selectedBeacon();
+        if (!b) return;
+        state.trackRange = rangeKey || 'today';
+        if (state.trackRange === 'live') {
+          clearTrackOverlay();
+          renderSheet();
+          return;
+        }
+        state.trackLoading = true;
+        renderSheet();
+        callNative('loadTracks', b.id, state.trackRange, !!forceRemote);
+      };
+
+      window.stepTrack = function (delta) {
+        if (!state.tracks.length) return;
+        if (state.trackIdx < 0) state.trackIdx = 0;
+        else state.trackIdx = Math.max(0, Math.min(state.tracks.length - 1, state.trackIdx + delta));
+        focusTrackPoint(state.trackIdx);
+      };
+
+      window.focusTrackPoint = function (idx) {
+        if (idx < 0 || idx >= state.tracks.length) return;
+        state.trackIdx = idx;
+        var pt = state.tracks[idx];
+        map.panTo(toMapPt(pt.lat, pt.lng), { animate: true });
+        renderTrackOverlay();
+        renderSheet();
+      };
+
+      window.togglePlayTrack = function () {
+        if (state.playTimer) {
+          clearInterval(state.playTimer);
+          state.playTimer = null;
+          document.getElementById('btnPlayTrack').textContent = '▶';
+          return;
+        }
+        if (!state.tracks.length) return;
+        if (state.trackIdx < 0 || state.trackIdx >= state.tracks.length - 1) {
+          state.trackIdx = 0;
+        }
+        document.getElementById('btnPlayTrack').textContent = '⏸';
+        focusTrackPoint(state.trackIdx);
+        state.playTimer = setInterval(function () {
+          if (state.trackIdx >= state.tracks.length - 1) {
+            togglePlayTrack();
+            return;
+          }
+          stepTrack(1);
+        }, 900);
+      };
+
+      window.clearTrackOverlay = function () {
+        if (state.playTimer) {
+          clearInterval(state.playTimer);
+          state.playTimer = null;
+        }
+        state.tracks = [];
+        state.trackIdx = -1;
+        state.trackLoading = false;
+        trackLayer.clearLayers();
+        document.getElementById('trackFloatBar').classList.remove('visible');
+      };
+
+      window.openNavModal = function () {
+        var b = selectedBeacon();
+        if (!b || !b.hasLocation) return;
+        document.getElementById('navModalTitle').textContent = '导航到「' + b.name + '」';
+        document.getElementById('navModal').classList.add('open');
+      };
+      window.closeNavModal = function () {
+        document.getElementById('navModal').classList.remove('open');
+      };
+      window.launchExternalMap = function (app) {
+        var b = selectedBeacon();
+        closeNavModal();
+        if (!b || !b.hasLocation) return;
+        callNative('openExternalMap', b.name || 'AirTag', b.lat, b.lng, app);
+      };
+      window.openMenuModal = function () {
+        document.getElementById('menuExportLogs').style.display = state.showExportLogs ? 'flex' : 'none';
+        document.getElementById('menuModal').classList.add('open');
+      };
+      window.closeMenuModal = function () {
+        document.getElementById('menuModal').classList.remove('open');
+      };
+      window.openNativeHistory = function () {
+        var b = selectedBeacon();
+        if (!b) return;
+        callNative('openHistory', b.id, b.lat || 0, b.lng || 0);
+      };
+
+      // ===== Rendering =====
+      function renderHud() {
+        var b = selectedBeacon();
+        var dot = document.getElementById('hudDot');
+        var title = document.getElementById('hudTitle');
+        document.getElementById('btnRefresh').classList.toggle('spinning', !!state.refreshing);
+        if (!b) {
+          dot.className = 'status-dot none';
+          title.textContent = '暂无设备 · 点右上角导入';
+          return;
+        }
+        var stale = !b.timestamp || (Date.now() - b.timestamp > 3600 * 1000);
+        dot.className = 'status-dot ' + (b.hasLocation ? (stale ? 'stale' : '') : 'none');
+        title.textContent = (b.emoji ? b.emoji + ' ' : '') + b.name + ' (' + state.beacons.length + '台)';
+      }
+
+      function renderPhoneLoc() {
+        if (!state.phoneLoc) {
+          if (phoneMarker) {
+            map.removeLayer(phoneMarker);
+            phoneMarker = null;
+          }
+          return;
+        }
+        var pt = toMapPt(state.phoneLoc[0], state.phoneLoc[1]);
+        if (!phoneMarker) {
+          phoneMarker = L.marker(pt, {
+            icon: L.divIcon({ className: '', html: '<div class="my-loc-dot"></div>', iconSize: [15, 15], iconAnchor: [7, 7] }),
+            interactive: false,
+            zIndexOffset: 2000
+          }).addTo(map);
+        } else {
+          phoneMarker.setLatLng(pt);
+        }
+      }
+
+      function renderMapMarkers() {
+        markerLayer.clearLayers();
+        var sel = selectedBeacon();
+        state.beacons.forEach(function (b) {
+          if (!b.hasLocation) return;
+          var isSel = sel && sel.id === b.id;
+          var bat = batteryMeta(b.batteryLevel);
+          var badge = b.emoji ? esc(b.emoji) : esc((b.name || 'T').slice(0, 1).toUpperCase());
+          var html = '<div class="dev-pin-wrap">'
+            + (isSel ? '<div class="nav-glow"></div>' : '')
+            + '<div class="dev-pin' + (isSel ? ' active' : '') + '" style="background:' + (b.color || '#2563eb') + '">'
+            + '<span class="dev-pin-bat" style="background:' + bat.color + '"></span>'
+            + '<div class="dev-pin-inner">' + badge + '</div>'
+            + '</div>'
+            + '<div class="dev-pin-label">' + esc(b.name) + '</div>'
+            + '</div>';
+          var mk = L.marker(toMapPt(b.lat, b.lng), {
+            icon: L.divIcon({
+              className: '',
+              html: html,
+              iconSize: [110, 66],
+              iconAnchor: [55, 42]
+            }),
+            zIndexOffset: isSel ? 1200 : 300
+          });
+          mk.on('click', function () {
+            selectBeacon(b.id, true);
+          });
+          mk.addTo(markerLayer);
+        });
+      }
+
+      function renderTrackOverlay() {
+        trackLayer.clearLayers();
+        var pts = state.tracks;
+        var bar = document.getElementById('trackFloatBar');
+        if (!pts || !pts.length) {
+          bar.classList.remove('visible');
+          return;
+        }
+        bar.classList.add('visible');
+
+        var mapPts = pts.map(function (p) { return toMapPt(p.lat, p.lng); });
+        if (mapPts.length > 1) {
+          L.polyline(mapPts, { color: '#ffffff', weight: 7, opacity: 0.7 }).addTo(trackLayer);
+          L.polyline(mapPts, { color: '#2563eb', weight: 4, opacity: 0.92 }).addTo(trackLayer);
+          for (var i = 0; i < mapPts.length - 1; i++) {
+            var p1 = mapPts[i], p2 = mapPts[i + 1];
+            if (haversineM(pts[i].lat, pts[i].lng, pts[i + 1].lat, pts[i + 1].lng) < 40) continue;
+            var mid = [(p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2];
+            var deg = bearingDeg(p1, p2);
+            L.marker(mid, {
+              interactive: false,
+              icon: L.divIcon({
+                className: '',
+                html: '<div class="jump-arw" style="transform:rotate(' + deg + 'deg)"><svg width="14" height="14" viewBox="0 0 24 24"><path d="M12 2L19 20L12 16L5 20Z" fill="#1d4ed8" stroke="#fff" stroke-width="2"/></svg></div>',
+                iconSize: [20, 20],
+                iconAnchor: [10, 10]
+              })
+            }).addTo(trackLayer);
+          }
+        }
+
+        // Waypoint markers (downsample if huge)
+        var step = pts.length > 60 ? Math.ceil(pts.length / 60) : 1;
+        pts.forEach(function (p, idx) {
+          var isCur = idx === state.trackIdx;
+          if (!isCur && idx !== 0 && idx !== pts.length - 1 && (idx % step !== 0)) return;
+          var m = L.marker(toMapPt(p.lat, p.lng), {
+            icon: L.divIcon({
+              className: '',
+              html: '<div class="track-step-dot' + (isCur ? ' cur' : '') + '">' + (idx + 1) + '</div>',
+              iconSize: [isCur ? 24 : 18, isCur ? 24 : 18],
+              iconAnchor: [isCur ? 12 : 9, isCur ? 12 : 9]
+            }),
+            zIndexOffset: isCur ? 1600 : 700
+          });
+          m.on('click', function () { focusTrackPoint(idx); });
+          m.addTo(trackLayer);
+        });
+
+        var curIdx = state.trackIdx >= 0 ? state.trackIdx : pts.length - 1;
+        var cur = pts[curIdx];
+        document.getElementById('trackFloatTitle').textContent =
+          '第 ' + (curIdx + 1) + '/' + pts.length + ' 点 · ' + fmtTime(cur.ts);
+        document.getElementById('trackFloatSub').textContent =
+          cur.addr || (cur.lat.toFixed(5) + ', ' + cur.lng.toFixed(5));
+      }
+
+      function renderSheet() {
+        var body = document.getElementById('sheetBody');
+        var b = selectedBeacon();
+
+        if (state.tab === 'board') {
+          if (!b) {
+            body.innerHTML = '<div class="empty-box">'
+              + '<div style="font-size:28px;margin-bottom:6px;">📍</div>'
+              + '<div style="font-weight:700;margin-bottom:4px;">还没有追踪设备</div>'
+              + '<div style="font-size:12px;margin-bottom:12px;">请导入 OpenHaystack .keys 文件或 Apple .zip</div>'
+              + '<button class="mini-btn primary" onclick="callNative(\'openImport\',\'chooser\')">导入标签</button>'
+              + '</div>';
+            return;
+          }
+          var bat = batteryMeta(b.batteryLevel);
+          var ringing = state.ringingId === b.id;
+          body.innerHTML =
+            '<div class="hero-head">'
+            + '<div class="hero-title-wrap">'
+            + '<div class="avatar">' + esc(b.emoji || (b.name || 'T').slice(0, 1)) + '</div>'
+            + '<div style="min-width:0;">'
+            + '<div class="hero-name truncate">' + esc(b.name) + '</div>'
+            + '<div class="hero-meta">'
+            + '<span class="badge ' + bat.cls + '">🔋 ' + bat.label + '</span>'
+            + (b.nearby ? '<span class="badge ble">● 蓝牙近场</span>' : '')
+            + '<span class="badge">' + esc(b.source || 'Apple') + '</span>'
+            + '</div></div></div>'
+            + '<button class="mini-btn" onclick="callNative(\'openDeviceInfo\',\'' + esc(b.id) + '\')">详情 ›</button>'
+            + '</div>'
+            + '<div class="addr-box">'
+            + (b.hasLocation
+              ? '<div class="addr-main">' + esc(b.address || '正在解析中文地址...') + '</div>'
+                + '<div class="addr-sub">'
+                + '<span>🕒 ' + relTime(b.timestamp) + ' (' + fmtTime(b.timestamp) + ')</span>'
+                + '<span>📌 ' + b.lat.toFixed(5) + ', ' + b.lng.toFixed(5) + (b.accuracy ? ' · ±' + Math.round(b.accuracy) + 'm' : '') + '</span>'
+                + '</div>'
+              : '<div class="addr-main">暂无定位报告</div><div class="addr-sub"><span>等待 Apple Find My 网络更新或点击右上角刷新</span></div>')
+            + '</div>'
+            + '<div class="action-grid">'
+            + '<button class="btn primary' + (b.hasLocation ? '' : ' disabled') + '" onclick="openNavModal()">'
+            + '<span>🧭</span><span>导航</span></button>'
+            + '<button class="btn" onclick="switchTab(\'tracks\');loadTracks(\'today\',true)">'
+            + '<span>👣</span><span>足迹</span></button>'
+            + '<button class="btn' + (ringing ? ' ringing' : '') + '" onclick="callNative(\'toggleRing\',\'' + esc(b.id) + '\')">'
+            + '<span>' + (ringing ? '⏹' : '🔊') + '</span><span>' + (ringing ? '停止' : '响铃') + '</span></button>'
+            + '<button class="btn" onclick="openNativeHistory()">'
+            + '<span>🗓</span><span>历史页</span></button>'
+            + '</div>';
+          return;
+        }
+
+        if (state.tab === 'devices') {
+          var q = (state.search || '').trim().toLowerCase();
+          var list = state.beacons.filter(function (x) {
+            return !q || (x.name || '').toLowerCase().indexOf(q) !== -1 || (x.address || '').toLowerCase().indexOf(q) !== -1;
+          });
+          var html = '<input class="search-input" placeholder="搜索设备名称或位置..." value="' + esc(state.search) + '" oninput="onSearchInput(this.value)" />'
+            + '<div class="dev-list">';
+          if (!list.length) {
+            html += '<div class="empty-box">没有匹配的标签设备</div>';
+          } else {
+            list.forEach(function (x) {
+              var bat = batteryMeta(x.batteryLevel);
+              var sel = b && b.id === x.id;
+              html += '<div class="dev-item' + (sel ? ' selected' : '') + '" onclick="selectBeacon(\'' + esc(x.id) + '\',true);switchTab(\'board\')">'
+                + '<div class="avatar" style="width:38px;height:38px;font-size:18px;">' + esc(x.emoji || (x.name || 'T').slice(0, 1)) + '</div>'
+                + '<div class="dev-item-body">'
+                + '<div class="dev-item-top"><span class="dev-item-name truncate">' + esc(x.name) + '</span>'
+                + '<span class="badge ' + bat.cls + '">🔋 ' + bat.label + '</span></div>'
+                + '<div class="dev-item-addr truncate">' + esc(x.hasLocation ? (x.address || (x.lat.toFixed(4) + ', ' + x.lng.toFixed(4))) : '暂无定位') + '</div>'
+                + '<div class="dev-item-foot"><span>' + (x.hasLocation ? relTime(x.timestamp) : '等待上报') + '</span>'
+                + (x.nearby ? '<span style="color:var(--green)">· 近场可达</span>' : '')
+                + '</div></div></div>';
+            });
+          }
+          html += '</div><div style="margin-top:10px;display:flex;gap:8px;">'
+            + '<button class="mini-btn primary" style="flex:1;padding:10px;" onclick="callNative(\'openImport\',\'chooser\')">➕ 导入 .keys / .zip</button>'
+            + '<button class="mini-btn" style="flex:1;padding:10px;" onclick="callNative(\'openMyDevices\')">管理全部设备</button>'
+            + '</div>';
+          body.innerHTML = html;
+          return;
+        }
+
+        if (state.tab === 'tracks') {
+          if (!b) {
+            body.innerHTML = '<div class="empty-box">请先选择或导入一个标签</div>';
+            return;
+          }
+          var ranges = [
+            ['6h', '6小时'],
+            ['12h', '12小时'],
+            ['today', '今天'],
+            ['3d', '近3天'],
+            ['7d', '近7天']
+          ];
+          var totalKm = calcTotalMeters(state.tracks) / 1000;
+          var h = '<div class="range-pills">';
+          ranges.forEach(function (r) {
+            h += '<button class="range-pill' + (state.trackRange === r[0] ? ' active' : '') + '" onclick="loadTracks(\'' + r[0] + '\',true)">' + r[1] + '</button>';
+          });
+          h += '</div>';
+          if (state.trackLoading) {
+            h += '<div class="empty-box">正在从本地缓存与 Apple 网络拉取足迹...</div>';
+          } else if (!state.tracks.length) {
+            h += '<div class="empty-box">'
+              + '<div style="font-weight:700;margin-bottom:4px;">该时间段暂无足迹记录</div>'
+              + '<div style="font-size:11.5px;margin-bottom:10px;">可尝试扩大到“近3天/近7天”或点此联网拉取</div>'
+              + '<button class="mini-btn primary" onclick="loadTracks(\'3d\',true)">拉取近3天足迹</button>'
+              + '</div>';
+          } else {
+            h += '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:12px;color:var(--text-2);">'
+              + '<span>共 <b>' + state.tracks.length + '</b> 个轨迹点 · 约 <b>' + totalKm.toFixed(2) + '</b> km</span>'
+              + '<button class="mini-btn primary" onclick="togglePlayTrack()">' + (state.playTimer ? '⏸ 暂停' : '▶ 回放足迹') + '</button>'
+              + '</div>';
+            for (var i = state.tracks.length - 1; i >= 0; i--) {
+              var pt = state.tracks[i];
+              h += '<div class="track-row' + (i === state.trackIdx ? ' active' : '') + '" onclick="focusTrackPoint(' + i + ')">'
+                + '<div class="track-num">' + (i + 1) + '</div>'
+                + '<div style="flex:1;min-width:0;">'
+                + '<div class="truncate" style="font-weight:600;">' + esc(pt.addr || (pt.lat.toFixed(5) + ', ' + pt.lng.toFixed(5))) + '</div>'
+                + '<div style="font-size:11px;color:var(--text-2);margin-top:2px;">' + fmtTime(pt.ts) + (pt.acc ? ' · ±' + Math.round(pt.acc) + 'm' : '') + '</div>'
+                + '</div></div>';
+            }
+          }
+          body.innerHTML = h;
+          return;
+        }
+
+        if (state.tab === 'stats') {
+          if (!b) {
+            body.innerHTML = '<div class="empty-box">暂无设备数据</div>';
+            return;
+          }
+          var pts = state.tracks;
+          var km = (calcTotalMeters(pts) / 1000).toFixed(2);
+          var stays = computeStays(pts);
+          var hours = computeHours(pts);
+          var maxH = Math.max.apply(null, hours.concat([1]));
+          var sh = '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">'
+            + '<span style="font-weight:700;">' + esc(b.name) + ' · 轨迹分析 (' + state.trackRange + ')</span>'
+            + '<button class="mini-btn" onclick="loadTracks(state.trackRange,true)">重新统计</button>'
+            + '</div>'
+            + '<div class="stat-grid">'
+            + '<div class="stat-card"><div class="stat-val">' + km + '</div><div class="stat-lbl">总里程 (km)</div></div>'
+            + '<div class="stat-card"><div class="stat-val">' + pts.length + '</div><div class="stat-lbl">轨迹点数</div></div>'
+            + '<div class="stat-card"><div class="stat-val">' + stays.length + '</div><div class="stat-lbl">停留点位</div></div>'
+            + '</div>'
+            + '<div class="sec-title">24 小时活跃分布</div>'
+            + '<div class="hour-bars">';
+          hours.forEach(function (cnt, hr) {
+            var pct = Math.round((cnt / maxH) * 100);
+            sh += '<div class="hour-bar" title="' + hr + '时: ' + cnt + '次" style="height:' + Math.max(8, pct) + '%"></div>';
+          });
+          sh += '</div><div class="sec-title">主要停留地点 (≥10分钟)</div>';
+          if (!stays.length) {
+            sh += '<div class="empty-box" style="padding:12px;">当前范围暂无显著停留统计（建议切换近3天/近7天足迹）</div>';
+          } else {
+            stays.slice(0, 6).forEach(function (st) {
+              var mins = Math.round(st.durMs / 60000);
+              var dStr = mins >= 60 ? Math.floor(mins / 60) + '小时' + (mins % 60) + '分' : mins + '分钟';
+              sh += '<div class="stay-item">'
+                + '<div style="min-width:0;flex:1;"><div class="truncate" style="font-weight:600;">' + esc(st.addr) + '</div>'
+                + '<div style="font-size:11px;color:var(--text-2);">出现 ' + st.count + ' 次</div></div>'
+                + '<span class="badge bat-med">' + dStr + '</span>'
+                + '</div>';
+            });
+          }
+          body.innerHTML = sh;
+        }
+      }
+
+      window.onSearchInput = function (val) {
+        state.search = val;
+        renderSheet();
+      };
+
+      function calcTotalMeters(pts) {
+        if (!pts || pts.length < 2) return 0;
+        var sum = 0;
+        for (var i = 1; i < pts.length; i++) {
+          var d = haversineM(pts[i - 1].lat, pts[i - 1].lng, pts[i].lat, pts[i].lng);
+          if (d >= 15 && d < 200000) sum += d;
+        }
+        return sum;
+      }
+
+      function computeHours(pts) {
+        var arr = new Array(24).fill(0);
+        (pts || []).forEach(function (p) {
+          if (p.ts) arr[new Date(p.ts).getHours()]++;
+        });
+        return arr;
+      }
+
+      function computeStays(pts) {
+        if (!pts || pts.length < 2) return [];
+        var clusters = [];
+        pts.forEach(function (p) {
+          var found = null;
+          for (var i = 0; i < clusters.length; i++) {
+            if (haversineM(clusters[i].lat, clusters[i].lng, p.lat, p.lng) <= 140) {
+              found = clusters[i];
+              break;
+            }
+          }
+          if (!found) {
+            clusters.push({
+              lat: p.lat,
+              lng: p.lng,
+              addr: p.addr || (p.lat.toFixed(4) + ', ' + p.lng.toFixed(4)),
+              minTs: p.ts,
+              maxTs: p.ts,
+              count: 1
+            });
+          } else {
+            found.count++;
+            if (p.ts < found.minTs) found.minTs = p.ts;
+            if (p.ts > found.maxTs) found.maxTs = p.ts;
+            if (!found.addr && p.addr) found.addr = p.addr;
+          }
+        });
+        return clusters.map(function (c) {
+          return { addr: c.addr, count: c.count, durMs: c.maxTs - c.minTs };
+        }).filter(function (c) { return c.durMs >= 10 * 60000; })
+          .sort(function (a, b) { return b.durMs - a.durMs; });
+      }
+
+      // ===== Draggable Bottom Sheet Mechanics =====
+      function setSheetHeight(px) {
+        var vh = window.innerHeight || 720;
+        var minH = 92;
+        var maxH = Math.max(260, vh - 170);
+        var clamped = Math.max(minH, Math.min(maxH, px));
+        document.documentElement.style.setProperty('--sheet-h', Math.round(clamped) + 'px');
+      }
+      function setSheetPreset(preset) {
+        var vh = window.innerHeight || 720;
+        if (preset === 'min') setSheetHeight(105);
+        else if (preset === 'tall') setSheetHeight(Math.round(vh * 0.56));
+        else setSheetHeight(Math.round(Math.min(315, vh * 0.39)));
+      }
+      (function initDrag() {
+        var grab = document.getElementById('sheetGrab');
+        var sheet = document.getElementById('bottomSheet');
+        var startY = 0, startH = 285, moved = false;
+        grab.addEventListener('touchstart', function (e) {
+          if (!e.touches || !e.touches.length) return;
+          startY = e.touches[0].clientY;
+          startH = sheet.getBoundingClientRect().height;
+          moved = false;
+          sheet.classList.add('dragging');
+        }, { passive: true });
+        grab.addEventListener('touchmove', function (e) {
+          if (!e.touches || !e.touches.length) return;
+          var dy = startY - e.touches[0].clientY;
+          if (Math.abs(dy) > 4) moved = true;
+          setSheetHeight(startH + dy);
+        }, { passive: true });
+        grab.addEventListener('touchend', function () {
+          sheet.classList.remove('dragging');
+          if (!moved) {
+            var cur = sheet.getBoundingClientRect().height;
+            setSheetPreset(cur < 200 ? 'mid' : cur > 380 ? 'mid' : 'tall');
+          }
+        });
+      })();
+
+      // ===== Bridge Entry Points called by Java =====
+      window.AppDashboard = {
+        setInsets: function (topPx, bottomPx) {
+          document.documentElement.style.setProperty('--safe-top', Math.max(16, topPx) + 'px');
+          document.documentElement.style.setProperty('--safe-bottom', Math.max(8, bottomPx) + 'px');
+        },
+        setTheme: function (isDark) {
+          state.dark = !!isDark;
+          document.documentElement.classList.toggle('dark', state.dark);
+        },
+        setPhoneLocation: function (lat, lng) {
+          state.phoneLoc = [lat, lng];
+          renderPhoneLoc();
+        },
+        setState: function (payload) {
+          if (!payload) return;
+          state.beacons = payload.beacons || [];
+          state.refreshing = !!payload.refreshing;
+          state.ringingId = payload.ringingId || null;
+          state.canRing = !!payload.canRing;
+          state.showExportLogs = !!payload.showExportLogs;
+          if (!state.selectedId || !state.beacons.some(function (b) { return b.id === state.selectedId; })) {
+            state.selectedId = state.beacons.length ? state.beacons[0].id : null;
+          }
+          renderHud();
+          renderMapMarkers();
+          renderSheet();
+          if (!state.initialCameraSet) {
+            var withLoc = state.beacons.filter(function (b) { return b.hasLocation; });
+            if (withLoc.length === 1) {
+              map.setView(toMapPt(withLoc[0].lat, withLoc[0].lng), 15, { animate: false });
+              state.initialCameraSet = true;
+            } else if (withLoc.length > 1) {
+              var bounds = L.latLngBounds(withLoc.map(function (b) { return toMapPt(b.lat, b.lng); }));
+              map.fitBounds(bounds, { padding: [55, 65], maxZoom: 15, animate: false });
+              state.initialCameraSet = true;
+            }
+          }
+        },
+        setTracks: function (beaconId, rangeKey, pts) {
+          if (selectedBeacon() && selectedBeacon().id !== beaconId) return;
+          state.trackLoading = false;
+          state.trackRange = rangeKey;
+          state.tracks = (pts || []).slice().sort(function (a, b) { return a.ts - b.ts; });
+          state.trackIdx = state.tracks.length ? state.tracks.length - 1 : -1;
+          renderTrackOverlay();
+          renderSheet();
+          if (state.tracks.length > 1) {
+            var bounds = L.latLngBounds(state.tracks.map(function (p) { return toMapPt(p.lat, p.lng); }));
+            map.fitBounds(bounds, { padding: [55, 70], maxZoom: 16 });
+          } else if (state.tracks.length === 1) {
+            map.setView(toMapPt(state.tracks[0].lat, state.tracks[0].lng), 16);
+          }
+        }
+      };
+
+      setSheetPreset('mid');
+      renderHud();
+      renderSheet();
+      callNative('onReady');
+    })();
+  </script>
+</body>
+</html>

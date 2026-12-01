@@ -135,7 +135,7 @@ public final class FindMyAdvertisement {
      * charge is known, to attach numbers to the words. The raw byte is kept on the advertisement
      * so any such report can quote it rather than only this reading.
      */
-    private static BatteryLevel batteryLevelOf(final int statusByte) {
+    public static BatteryLevel batteryLevelOf(final int statusByte) {
         switch ((statusByte >> 6) & 0b11) {
             case 0b01: return BatteryLevel.MEDIUM;
             case 0b10: return BatteryLevel.LOW;

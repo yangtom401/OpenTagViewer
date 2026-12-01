@@ -153,6 +153,13 @@
 
     </LinearLayout>
 
+    <FrameLayout
+        android:id="@+id/dashboard_webview_container"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:elevation="12dp"
+        android:visibility="gone" />
+
     <!--
         Last child, so it is drawn over everything: with the session in this state nothing on
         this screen can do its job, and a half-covered map invites tapping controls that will

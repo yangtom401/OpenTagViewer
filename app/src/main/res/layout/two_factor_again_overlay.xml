@@ -20,6 +20,7 @@
     android:layout_height="match_parent"
     android:background="?android:attr/colorBackground"
     android:clickable="true"
+    android:elevation="24dp"
     android:focusable="true"
     android:visibility="gone"
     tools:visibility="visible">

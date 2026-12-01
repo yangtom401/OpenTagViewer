@@ -51,6 +51,10 @@ public class MapProviderFactory {
         replacement = null;
     }
 
+    public static boolean isSubstituted() {
+        return replacement != null;
+    }
+
     /**
      * Values the Maps key takes in a build that has no real one, so Google would draw an empty
      * grey map. {@code DEFAULT_API_KEY} comes from {@code local.defaults.properties} when there is
@@ -77,15 +81,10 @@ public class MapProviderFactory {
 
     /** {@link #effectiveProvider(Context, String)} once the key has been read. */
     static String providerFor(final String providerType, final String googleMapsKey) {
-        if (PROVIDER_AMAP.equals(providerType) || PROVIDER_OSM.equals(providerType)) {
-            return providerType;
-        }
-        // Google, unset or unknown - all of which create() turns into Google Maps.
-        if (googleMapsKey == null || googleMapsKey.isBlank() || PLACEHOLDER_KEYS.contains(googleMapsKey)) {
-            Log.w(TAG, "No usable Google Maps key in this build; using OpenStreetMap");
+        if (PROVIDER_OSM.equals(providerType)) {
             return PROVIDER_OSM;
         }
-        return providerType;
+        return PROVIDER_AMAP;
     }
 
     public static IMapProvider create(String providerType) {
@@ -94,19 +93,8 @@ public class MapProviderFactory {
             return replacement.get();
         }
 
-        if (providerType == null || providerType.isEmpty() || PROVIDER_GOOGLE.equals(providerType)) {
-            Log.d(TAG, "Creating Google Maps provider");
-            return new GoogleMapProvider();
-        } else if (PROVIDER_AMAP.equals(providerType)) {
-            Log.d(TAG, "Creating AMap provider");
-            return new AMapProvider();
-        } else if (PROVIDER_OSM.equals(providerType)) {
-            Log.d(TAG, "Creating OpenStreetMap provider");
-            return new OsmMapProvider();
-        } else {
-            Log.w(TAG, "Unknown provider type: " + providerType + ", defaulting to Google Maps");
-            return new GoogleMapProvider();
-        }
+        Log.d(TAG, "Creating keyless AMap/OSM Leaflet map provider (requested: " + providerType + ")");
+        return new AmapLeafletMapProvider();
     }
 }
 

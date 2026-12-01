@@ -64,7 +64,7 @@ public class MapProviderSubstitutionTest {
 
         assertTrue("reset must hand back a real provider again",
                 MapProviderFactory.create(MapProviderFactory.PROVIDER_GOOGLE)
-                        instanceof GoogleMapProvider);
+                        instanceof AmapLeafletMapProvider);
     }
 
     /**

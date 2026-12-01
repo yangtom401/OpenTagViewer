@@ -116,7 +116,9 @@ import dev.wander.android.opentagviewer.python.icloud.ICloudFailures;
 import dev.wander.android.opentagviewer.python.AppDependencies;
 import dev.wander.android.opentagviewer.python.PythonDiagnostics;
 import dev.wander.android.opentagviewer.python.LogRedactor;
+import dev.wander.android.opentagviewer.ble.FindMyAdvertisement;
 import dev.wander.android.opentagviewer.ui.BeaconIcon;
+import dev.wander.android.opentagviewer.ui.dashboard.DashboardController;
 import dev.wander.android.opentagviewer.python.PythonAppleService;
 import dev.wander.android.opentagviewer.python.PythonAccountLoginException;
 import dev.wander.android.opentagviewer.python.PythonAuthService;
@@ -338,6 +340,9 @@ public class MapsActivity extends AppCompatActivity implements IMapProvider.OnMa
     });
 
     private final Map<String, FrameLayout> dynamicCardsForTag = new ConcurrentHashMap<>();
+
+    private DashboardController dashboardController = null;
+    private boolean dashboardRefreshing = false;
 
     private boolean initialFetchComplete = false;
 
@@ -617,6 +622,10 @@ public class MapsActivity extends AppCompatActivity implements IMapProvider.OnMa
 
         // 初始化地图（注意：this.mapProvider 仅在 onMapReady 后赋值，避免初始化竞态）
         tempProvider.initialize(this, R.id.map, this);
+
+        if (!MapProviderFactory.isSubstituted()) {
+            this.initDashboardController();
+        }
     }
 
 
@@ -687,6 +696,9 @@ public class MapsActivity extends AppCompatActivity implements IMapProvider.OnMa
         if (this.mapProvider != null) {
             this.mapProvider.onPause();
         }
+        if (this.dashboardController != null) {
+            this.dashboardController.onPause();
+        }
     }
 
     @Override
@@ -723,6 +735,11 @@ public class MapsActivity extends AppCompatActivity implements IMapProvider.OnMa
         // provider grew a fourth arm on each of them.
         if (this.mapProvider != null) {
             this.mapProvider.onResume();
+        }
+        if (this.dashboardController != null) {
+            this.dashboardController.setDarkThemePreference(this.userSettings.getUseDarkTheme());
+            this.dashboardController.onResume();
+            this.pushDashboardState();
         }
     }
 
@@ -957,6 +974,10 @@ public class MapsActivity extends AppCompatActivity implements IMapProvider.OnMa
         // provider grew a fourth arm on each of them.
         if (this.mapProvider != null) {
             this.mapProvider.onDestroy();
+        }
+        if (this.dashboardController != null) {
+            this.dashboardController.onDestroy();
+            this.dashboardController = null;
         }
     }
 
@@ -1787,6 +1808,10 @@ public class MapsActivity extends AppCompatActivity implements IMapProvider.OnMa
                 .findFirst()
                 .orElseThrow(() -> new RuntimeException("Click ring event was raised by a Beacon Device's card, but the beaconId could not be found for it!"));
 
+        this.toggleRingForBeacon(beaconId);
+    }
+
+    private void toggleRingForBeacon(final String beaconId) {
         final boolean wasRunningForThisTag = beaconId.equals(this.continuousPingBeaconId);
         this.stopContinuousPing();
         if (wasRunningForThisTag) {
@@ -1818,6 +1843,7 @@ public class MapsActivity extends AppCompatActivity implements IMapProvider.OnMa
 
         this.continuousPingBeaconId = beaconId;
         this.continuousPingLeftStoppableSound = false;
+        this.pushDashboardState();
         final FrameLayout container = this.dynamicCardsForTag.get(beaconId);
         if (container != null) {
             TagCardHelper.toggleRingActive(container, true);
@@ -1965,6 +1991,7 @@ public class MapsActivity extends AppCompatActivity implements IMapProvider.OnMa
             }
         }
         this.continuousPingBeaconId = null;
+        this.pushDashboardState();
     }
 
     public void onClickMoreForDevice(View view) {
@@ -2506,6 +2533,7 @@ public class MapsActivity extends AppCompatActivity implements IMapProvider.OnMa
             }
             this.beacons.put(beaconId, new BeaconData(beacon, Collections.emptyList()));
         });
+        this.pushDashboardState();
 
         // The nearby watch could not start from onResume on a cold launch: it reads
         // this.beacons, which was still empty because this load runs asynchronously, and
@@ -2879,7 +2907,9 @@ public class MapsActivity extends AppCompatActivity implements IMapProvider.OnMa
                 // Nothing live to pulse for once the sighting has aged out, and no battery
                 // reading that is current either.
                 ((ImageView) v.findViewById(R.id.device_nearby_pulse)).setVisibility(GONE);
-                NearbyBatteryIcon.show(v.findViewById(R.id.device_nearby_battery), null);
+                NearbyBatteryIcon.show(
+                        v.findViewById(R.id.device_nearby_battery),
+                        resolveCardBatteryLevel(beacon, lastLocation, null));
             }
 
             // **Put an existing card where it now belongs.** Cards are created once and reused,
@@ -2908,6 +2938,7 @@ public class MapsActivity extends AppCompatActivity implements IMapProvider.OnMa
             scrollContainer.setVisibility(VISIBLE); // UNHIDE PARENT CONTAINER
             navigationButton.setVisibility(VISIBLE);
         }
+        this.pushDashboardState();
     }
 
     private void sendToLogin() {
@@ -2956,6 +2987,8 @@ public class MapsActivity extends AppCompatActivity implements IMapProvider.OnMa
 
     private void fetchAndUpdateCurrentBeacons() {
         TagCardHelper.toggleRefreshLoadingAll(this.dynamicCardsForTag, true);
+        this.dashboardRefreshing = true;
+        this.pushDashboardState();
 
         var async = this.fetchLastReports(this.plistsToFetch())
                 // **Drawn as each tag lands, not once at the end.**
@@ -2987,12 +3020,15 @@ public class MapsActivity extends AppCompatActivity implements IMapProvider.OnMa
                 .observeOn(AndroidSchedulers.mainThread())
                 .subscribe(() -> {
                     Log.d(TAG, "Refreshed location data and markers!");
+                    this.dashboardRefreshing = false;
                     TagCardHelper.toggleRefreshLoadingAll(this.dynamicCardsForTag, false);
                     this.showLastDeviceLocations();
                     //Toast.makeText(this, "Refreshed location data & markers", LENGTH_SHORT).show();
                 }, error -> {
                     Log.e(TAG, "Failed to refresh current locations!", error);
+                    this.dashboardRefreshing = false;
                     TagCardHelper.toggleRefreshLoadingAll(this.dynamicCardsForTag, false);
+                    this.pushDashboardState();
                     //Toast.makeText(this, "Failed to refresh current location markers!", LENGTH_SHORT).show();
                 });
     }
@@ -3388,5 +3424,181 @@ public class MapsActivity extends AppCompatActivity implements IMapProvider.OnMa
             this.info = info;
             this.geocoding = geocoding;
         }
+    }
+
+    private void initDashboardController() {
+        final ViewGroup container = this.findViewById(R.id.dashboard_webview_container);
+        if (container == null) {
+            return;
+        }
+        this.dashboardController = new DashboardController(
+                this,
+                new DashboardController.Host() {
+                    @Override
+                    public void onDashboardRefreshAll() {
+                        MapsActivity.this.fetchAndUpdateCurrentBeacons();
+                    }
+
+                    @Override
+                    public void onDashboardToggleRing(final String beaconId) {
+                        MapsActivity.this.toggleRingForBeacon(beaconId);
+                    }
+
+                    @Override
+                    public void onDashboardOpenHistory(final String beaconId, final double lat, final double lng) {
+                        final Intent viewHistoryIntent = new Intent(MapsActivity.this, HistoryViewActivity.class);
+                        viewHistoryIntent.putExtra("beaconId", beaconId);
+                        viewHistoryIntent.putExtra("lon", lng);
+                        viewHistoryIntent.putExtra("lat", lat);
+                        viewHistoryIntent.putExtra("zoom", MapsActivity.this.initialZoom());
+                        startActivity(viewHistoryIntent);
+                    }
+
+                    @Override
+                    public void onDashboardOpenDeviceInfo(final String beaconId) {
+                        final Intent deviceInfoIntent = new Intent(MapsActivity.this, DeviceInfoActivity.class);
+                        deviceInfoIntent.putExtra("beaconId", beaconId);
+                        deviceInfoActivityLauncher.launch(deviceInfoIntent);
+                    }
+
+                    @Override
+                    public void onDashboardOpenImport(final String mode) {
+                        if ("keys".equals(mode)) {
+                            MapsActivity.this.openKeysFileLauncher.launch(new String[]{"*/*"});
+                        } else if ("zip".equals(mode)) {
+                            MapsActivity.this.handleImport();
+                        } else {
+                            ImportChooser.show(MapsActivity.this, new ImportChooser.Choices() {
+                                @Override
+                                public void exporterZip() {
+                                    MapsActivity.this.handleImport();
+                                }
+
+                                @Override
+                                public void openHaystackKeys() {
+                                    MapsActivity.this.openKeysFileLauncher.launch(new String[]{"*/*"});
+                                }
+
+                                @Override
+                                public void googleFindHub() {
+                                    MapsActivity.this.externalImporter.importFromGoogle();
+                                }
+                            });
+                        }
+                    }
+
+                    @Override
+                    public void onDashboardOpenMyDevices() {
+                        MapsActivity.this.showMyDevicesPage();
+                    }
+
+                    @Override
+                    public void onDashboardOpenSettings() {
+                        MapsActivity.this.showSettingsPage();
+                    }
+
+                    @Override
+                    public void onDashboardExportLogs() {
+                        MapsActivity.this.handleExportLogs();
+                    }
+
+                    @Override
+                    public BeaconInformation getBeaconInfo(final String beaconId) {
+                        final BeaconData data = MapsActivity.this.beacons.get(beaconId);
+                        return data != null ? data.getInfo() : null;
+                    }
+
+                    @Override
+                    public PythonAppleService getAppleService() {
+                        return MapsActivity.this.appleService;
+                    }
+                },
+                this.beaconRepo);
+        this.dashboardController.setDarkThemePreference(this.userSettings.getUseDarkTheme());
+        this.dashboardController.attach(container);
+    }
+
+    private void pushDashboardState() {
+        if (this.dashboardController == null || this.isDestroyed()) {
+            return;
+        }
+        final long now = System.currentTimeMillis();
+        final List<BeaconInformation> ordered = TagOrder.sorted(
+                this.beacons.values().stream().map(BeaconData::getInfo).collect(Collectors.toList()));
+        final List<DashboardController.TagItem> items = new ArrayList<>();
+        for (BeaconInformation info : ordered) {
+            final String id = info.getBeaconId();
+            final BeaconData data = this.beacons.get(id);
+            if (data == null) {
+                continue;
+            }
+            final Optional<BeaconLocationReport> maybeLast = this.beaconLocations.lastLocationOf(id);
+            final NearbyTagSighting heardNow = this.nearbySightings.freshFor(id, now);
+            final boolean hasLoc = maybeLast.isPresent();
+            final BeaconLocationReport last = maybeLast.orElse(null);
+
+            String address = "";
+            if (!data.getGeocoding().isEmpty()) {
+                address = data.getGeocoding().get(0).getAddressLine(0);
+            }
+            String source = "Apple";
+            if (heardNow != null) {
+                source = "蓝牙近场";
+            } else if (last != null && LocationReport.PROVENANCE_GOOGLE.equals(last.getProvenance())) {
+                source = "Google";
+            }
+
+            items.add(new DashboardController.TagItem(
+                    id,
+                    info.getName(),
+                    info.isEmojiFilled() ? info.getEmoji() : "",
+                    hasLoc,
+                    hasLoc ? last.getLatitude() : 0.0,
+                    hasLoc ? last.getLongitude() : 0.0,
+                    hasLoc ? last.getHorizontalAccuracy() : 0.0,
+                    hasLoc ? last.getTimestamp() : 0L,
+                    address,
+                    source,
+                    resolveCardBatteryLevel(info, last, heardNow),
+                    heardNow != null));
+        }
+
+        final boolean canRing = BlePermissions.granted(this);
+        final UserSettings latestSettings = this.getRefreshUserSettings();
+        final boolean showExport = latestSettings.getEnableDebugData() != null
+                && latestSettings.getEnableDebugData();
+        this.dashboardController.pushState(
+                items,
+                this.dashboardRefreshing,
+                this.continuousPingBeaconId,
+                canRing,
+                showExport);
+    }
+
+    private static FindMyAdvertisement.BatteryLevel resolveCardBatteryLevel(
+            final BeaconInformation beacon,
+            final BeaconLocationReport lastLocation,
+            final NearbyTagSighting heardNow) {
+        if (heardNow != null && heardNow.getBatteryLevel() != null) {
+            return heardNow.getBatteryLevel();
+        }
+        if (beacon != null) {
+            switch ((int) beacon.getBatteryLevel()) {
+                case 1:
+                    return FindMyAdvertisement.BatteryLevel.FULL;
+                case 2:
+                    return FindMyAdvertisement.BatteryLevel.MEDIUM;
+                case 3:
+                    return FindMyAdvertisement.BatteryLevel.LOW;
+                case 4:
+                    return FindMyAdvertisement.BatteryLevel.VERY_LOW;
+                default:
+                    break;
+            }
+        }
+        if (lastLocation != null && !LocationReport.PROVENANCE_GOOGLE.equals(lastLocation.getProvenance())) {
+            return FindMyAdvertisement.batteryLevelOf((int) lastLocation.getStatus());
+        }
+        return null;
     }
 }

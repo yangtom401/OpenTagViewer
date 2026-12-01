@@ -272,13 +272,10 @@ public class WikiScreenshotsFromTheMapTest {
         Eventually.check(() -> onView(withText(R.string.map_provider_amap)).inRoot(isDialog())
                 .check(matches(isDisplayed())));
 
-        // **Select, then Accept.** Tapping the row only moves the radio; the key prompt comes
-        // after the choice is confirmed. Without the second tap this waited for a dialog that
-        // was never going to open, which is what killed the run.
         onView(withText(R.string.map_provider_amap)).inRoot(isDialog()).perform(click());
         onView(withText(R.string.accept)).inRoot(isDialog()).perform(click());
 
-        Eventually.check(() -> onView(withText(R.string.amap_api_key)).inRoot(isDialog())
+        Eventually.check(() -> onView(withText(R.string.map_provider_amap))
                 .check(matches(isDisplayed())));
         Shot.ofTheScreen("settings-4-amap-key");
     }

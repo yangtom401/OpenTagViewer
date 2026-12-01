@@ -60,16 +60,19 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TimeZone;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import dev.wander.android.opentagviewer.data.model.BeaconInformation;
@@ -246,25 +249,23 @@ public class HistoryViewActivity extends AppCompatActivity implements IMapProvid
         this.userSettings = this.userSettingsRepo.getUserSettings();
         if (this.mapProvider != null) {
             this.mapProvider.setMapStyle(this.getPreferredMapStyle());
-        }
-        if (this.mapProvider instanceof AMapProvider) {
-            ((AMapProvider) this.mapProvider).onResume();
+            this.mapProvider.onResume();
         }
     }
     
     @Override
     protected void onPause() {
         super.onPause();
-        if (this.mapProvider instanceof AMapProvider) {
-            ((AMapProvider) this.mapProvider).onPause();
+        if (this.mapProvider != null) {
+            this.mapProvider.onPause();
         }
     }
     
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        if (this.mapProvider instanceof AMapProvider) {
-            ((AMapProvider) this.mapProvider).onDestroy();
+        if (this.mapProvider != null) {
+            this.mapProvider.onDestroy();
         }
     }
 
@@ -417,23 +418,29 @@ public class HistoryViewActivity extends AppCompatActivity implements IMapProvid
         Log.d(TAG, "Going to perform a merged localdb + remote fetch for beaconId=" + beaconId
                 + " location data in range: " + beginningOfDay + "-" + endOfDay);
 
+        final AtomicReference<Throwable> remoteError = new AtomicReference<>();
+        var asyncRemote = asyncReq.flatMap(this.beaconRepo::storeFetchResult)
+                .map(locations -> Optional.ofNullable(locations.get(beaconId))
+                        .orElseGet(Collections::emptyList))
+                .defaultIfEmpty(Collections.emptyList())
+                .onErrorResumeNext(err -> {
+                    Log.w(TAG, "Remote history fetch failed for beaconId=" + beaconId, err);
+                    remoteError.set(err);
+                    return Observable.just(Collections.emptyList());
+                });
+
         return Observable.zip(
-                        asyncReq.flatMap(this.beaconRepo::storeFetchResult)
-                                .map(locations -> locations.get(beaconId)),
+                        asyncRemote,
                         asyncDB,
                         (locationsRemote, locationsLocal) -> {
+                            final Throwable err = remoteError.get();
+                            if (err != null && locationsLocal.isEmpty()) {
+                                throw new RuntimeException(err);
+                            }
                             Log.d(TAG, "Got " + locationsRemote.size() + " locations from Apple"
                                     + " server and got " + locationsLocal.size() + " locations"
-                                    + " from local DB for beaconId" + beaconId);
+                                    + " from local DB for beaconId=" + beaconId);
 
-                            // **Stored in full, shown for this day only.**
-                            //
-                            // The fetch above searches key indices rather than a clock range,
-                            // so Apple hands back sightings either side of the day asked for.
-                            // Those are kept and stored - they cost the same to find and would
-                            // otherwise be fetched again when the user steps to the next day -
-                            // but they must not be drawn on this one. The local half needs no
-                            // such filter: it comes from a day-bounded query.
                             var remoteForThisDay = locationsRemote.stream()
                                     .filter(report -> report.getTimestamp() >= beginningOfDay
                                             && report.getTimestamp() < endOfDay)
@@ -448,12 +455,17 @@ public class HistoryViewActivity extends AppCompatActivity implements IMapProvid
                         })
                 .doOnNext(locations -> {
                     // Don't cache the current day (it could still update)!
-                    if (!isForToday) {
+                    if (!isForToday && remoteError.get() == null) {
                         MEMORY_REPORTS_CACHE.put(cacheKey, locations);
                     }
                 })
-                .flatMap(locations -> this.storeLocationFetchToLocalDb(
-                        isForToday, beaconId, beginningOfDay).andThen(Observable.just(locations)))
+                .flatMap(locations -> {
+                    if (remoteError.get() != null) {
+                        return Observable.just(locations);
+                    }
+                    return this.storeLocationFetchToLocalDb(
+                            isForToday, beaconId, beginningOfDay).andThen(Observable.just(locations));
+                })
                 .subscribeOn(Schedulers.computation());
     }
 
