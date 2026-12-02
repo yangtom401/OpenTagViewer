@@ -214,22 +214,27 @@ public class PythonAppleService {
     }
 
     private NativeFindMyFetcher.SessionSnapshot fetchNativeSessionSnapshot() {
-        return PythonLock.holding(() -> {
-            final PythonAppleAccount fetchWith = this.accountToFetchWith();
-            if (fetchWith == null) {
-                return null;
-            }
-            final var module = Python.getInstance().getModule(MODULE_MAIN);
-            final var snapObj = module.callAttr(
-                    "getNativeSessionSnapshot",
-                    new Kwarg("account", fetchWith.getAccountObj()));
-            return snapObj == null ? null : NativeFindMyFetcher.parseSessionJson(snapObj.toString());
-        });
+        try {
+            return PythonLock.holding(() -> {
+                final PythonAppleAccount fetchWith = this.accountToFetchWith();
+                if (fetchWith == null) {
+                    return null;
+                }
+                final var module = Python.getInstance().getModule(MODULE_MAIN);
+                final var snapObj = module.callAttr(
+                        "getNativeSessionSnapshot",
+                        new Kwarg("account", fetchWith.getAccountObj()));
+                return snapObj == null ? null : NativeFindMyFetcher.parseSessionJson(snapObj.toString());
+            });
+        } catch (final Exception e) {
+            Log.w(TAG, "Failed to read native session snapshot", e);
+            return null;
+        }
     }
 
     private FetchResult fetchLastReportsPython(
             final List<AccessoryRequest> requests,
-            final int hoursToGoBack) {
+            final int hoursToGoBack) throws Exception {
         return PythonLock.holding(() -> {
             final PythonAppleAccount fetchWith = this.accountToFetchWith();
             if (fetchWith == null) {
@@ -258,7 +263,7 @@ public class PythonAppleService {
     private FetchResult fetchReportsBetweenPython(
             final List<AccessoryRequest> requests,
             final long startTimeUnixMS,
-            final long endTimeUnixMS) {
+            final long endTimeUnixMS) throws Exception {
         return PythonLock.holding(() -> {
             final PythonAppleAccount fetchWith = this.accountToFetchWith();
             if (fetchWith == null) {
