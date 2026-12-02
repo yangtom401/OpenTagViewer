@@ -34,10 +34,12 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import dev.wander.android.opentagviewer.ble.FindMyAdvertisement;
@@ -307,9 +309,23 @@ public final class DashboardController {
         final long startMs = computeStartMs(now, rangeKey);
 
         final Observable<List<BeaconLocationReport>> localObs =
-                this.beaconRepo.getLocationsFor(beaconId, startMs, now);
+                this.beaconRepo.getLocationsFor(beaconId, startMs, now)
+                        .cache();
 
-        final Observable<List<BeaconLocationReport>> sourceObs;
+        // Phase 1: push cached SQLite points immediately (<15ms) with zero network wait.
+        this.disposables.add(
+                localObs
+                        .map(list -> serializeReports(list, Collections.emptyMap()))
+                        .subscribeOn(Schedulers.io())
+                        .observeOn(AndroidSchedulers.mainThread())
+                        .subscribe(jsonArr -> {
+                            if (jsonArr.length() > 0 || !fetchRemote) {
+                                pushTracksToWeb(beaconId, rangeKey, jsonArr, !fetchRemote);
+                            }
+                        }, err -> Log.w(TAG, "Local track cache read failed", err)));
+
+        // Phase 2: fetch remote updates (concurrent native Java) + resolve Chinese addresses in parallel.
+        final Observable<List<BeaconLocationReport>> fullObs;
         if (fetchRemote) {
             final BeaconInformation info = this.host.getBeaconInfo(beaconId);
             final PythonAppleService liveApple = this.host.getAppleService();
@@ -329,11 +345,11 @@ public final class DashboardController {
                     .map(map -> Optional.ofNullable(map.get(beaconId)).orElseGet(Collections::emptyList))
                     .defaultIfEmpty(Collections.emptyList())
                     .onErrorReturn(err -> {
-                        Log.w(TAG, "Remote track fetch failed; falling back to local DB", err);
+                        Log.w(TAG, "Remote track fetch failed; keeping local DB", err);
                         return Collections.emptyList();
                     });
 
-            sourceObs = Observable.zip(remoteObs, localObs, (remote, local) -> {
+            fullObs = Observable.zip(remoteObs, localObs, (remote, local) -> {
                 final List<BeaconLocationReport> inRange = new ArrayList<>();
                 for (BeaconLocationReport r : remote) {
                     if (r.getTimestamp() >= startMs && r.getTimestamp() <= now) {
@@ -343,51 +359,67 @@ public final class DashboardController {
                 return BeaconCombinerUtil.combineAndSort(beaconId, inRange, local);
             });
         } else {
-            sourceObs = localObs;
+            fullObs = localObs;
         }
 
         this.disposables.add(
-                sourceObs
-                        .map(list -> enrichAddresses(list))
+                fullObs
+                        .map(DashboardController::enrichAddresses)
                         .subscribeOn(Schedulers.io())
                         .observeOn(AndroidSchedulers.mainThread())
-                        .subscribe(jsonArr -> {
-                            this.evalJs("if(window.AppDashboard)window.AppDashboard.setTracks("
-                                    + JSONObject.quote(beaconId) + ","
-                                    + JSONObject.quote(rangeKey) + ","
-                                    + jsonArr + ");");
-                        }, err -> {
-                            Log.e(TAG, "Failed to load tracks", err);
-                            this.evalJs("if(window.AppDashboard)window.AppDashboard.setTracks("
-                                    + JSONObject.quote(beaconId) + ","
-                                    + JSONObject.quote(rangeKey) + ",[]);");
-                        }));
+                        .subscribe(
+                                jsonArr -> pushTracksToWeb(beaconId, rangeKey, jsonArr, true),
+                                err -> {
+                                    Log.e(TAG, "Failed to load tracks", err);
+                                    pushTracksToWeb(beaconId, rangeKey, new JSONArray(), true);
+                                }));
+    }
+
+    private void pushTracksToWeb(
+            final String beaconId,
+            final String rangeKey,
+            final JSONArray jsonArr,
+            final boolean isFinal) {
+        this.evalJs("if(window.AppDashboard)window.AppDashboard.setTracks("
+                + JSONObject.quote(beaconId) + ","
+                + JSONObject.quote(rangeKey) + ","
+                + jsonArr + ","
+                + isFinal + ");");
     }
 
     private static JSONArray enrichAddresses(final List<BeaconLocationReport> reports) {
-        final JSONArray arr = new JSONArray();
-        final Map<String, String> pointAddr = new HashMap<>();
-        final int total = reports.size();
-        // Resolve up to 40 most recent distinct rounded locations to keep track load snappy.
-        int looksups = 0;
-        for (int i = total - 1; i >= 0 && looksups < 40; i--) {
+        final List<double[]> toResolve = new ArrayList<>();
+        final Set<String> seenKeys = new HashSet<>();
+        for (int i = reports.size() - 1; i >= 0 && toResolve.size() < 48; i--) {
             final BeaconLocationReport r = reports.get(i);
             final String key = String.format(Locale.US, "%.4f,%.4f", r.getLatitude(), r.getLongitude());
-            if (!pointAddr.containsKey(key)) {
-                final String resolved = AmapFreeAddressLookup.resolveAddressText(r.getLatitude(), r.getLongitude());
-                pointAddr.put(key, resolved != null ? resolved : "");
-                looksups++;
+            if (seenKeys.add(key)) {
+                toResolve.add(new double[]{r.getLatitude(), r.getLongitude()});
             }
         }
+        final Map<String, String> pointAddr = AmapFreeAddressLookup.resolveAddressesConcurrent(toResolve);
+        return serializeReports(reports, pointAddr);
+    }
+
+    private static JSONArray serializeReports(
+            final List<BeaconLocationReport> reports,
+            final Map<String, String> resolvedMap) {
+        final JSONArray arr = new JSONArray();
         for (BeaconLocationReport r : reports) {
             try {
                 final String key = String.format(Locale.US, "%.4f,%.4f", r.getLatitude(), r.getLongitude());
+                String addr = resolvedMap.get(key);
+                if (addr == null) {
+                    addr = Optional.ofNullable(
+                            AmapFreeAddressLookup.getCachedAddressText(r.getLatitude(), r.getLongitude()))
+                            .orElse("");
+                }
                 final JSONObject obj = new JSONObject();
                 obj.put("lat", r.getLatitude());
                 obj.put("lng", r.getLongitude());
                 obj.put("ts", r.getTimestamp());
                 obj.put("acc", r.getHorizontalAccuracy());
-                obj.put("addr", pointAddr.getOrDefault(key, ""));
+                obj.put("addr", addr);
                 arr.put(obj);
             } catch (Exception ignored) {
                 // Skip malformed point entry.

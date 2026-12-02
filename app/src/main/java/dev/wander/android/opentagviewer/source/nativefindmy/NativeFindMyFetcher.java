@@ -1,0 +1,572 @@
+package dev.wander.android.opentagviewer.source.nativefindmy;
+
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
+
+import dev.wander.android.opentagviewer.data.model.BeaconLocationReport;
+import dev.wander.android.opentagviewer.python.AccessoryRequest;
+import dev.wander.android.opentagviewer.python.FetchResult;
+import dev.wander.android.opentagviewer.source.ExternalAccessory;
+import dev.wander.android.opentagviewer.util.BeaconLocationReportHasher;
+
+/**
+ * Pure-Java 8-way concurrent fetcher and decryptor for OpenHaystack / Macless Haystack
+ * ({@code custom_rolling_key_accessory}) beacons.
+ *
+ * <p>Avoids Chaquopy JNI/GIL serialization on every 250-key refresh by caching derived
+ * SECP224R1 lookup keys and 45-second Anisette session snapshots in Java and fanning out
+ * HTTPS POST requests in parallel directly to Apple's {@code findmyservice/v2/fetch}.
+ */
+public final class NativeFindMyFetcher {
+    private static final String TAG = NativeFindMyFetcher.class.getSimpleName();
+    private static final String FETCH_ENDPOINT = "https://gateway.icloud.com/findmyservice/v2/fetch";
+    private static final long SESSION_TTL_MS = TimeUnit.SECONDS.toMillis(45);
+    private static final long SEVEN_DAYS_MS = TimeUnit.DAYS.toMillis(7);
+    private static final int INITIAL_BATCH_KEYS = 25;
+    private static final int DENSE_SPLIT_THRESHOLD = 8;
+    private static final int SUB_BATCH_KEYS = 3;
+    private static final int CONCURRENCY = 8;
+    private static final int CONNECT_TIMEOUT_MS = 7000;
+    private static final int READ_TIMEOUT_MS = 9000;
+    private static final int EMPTY_RESPONSE_RETRIES = 2;
+
+    private static final ExecutorService WORKER_POOL = Executors.newFixedThreadPool(CONCURRENCY);
+    private static final ConcurrentHashMap<String, List<KeyEntry>> KEY_INDEX_CACHE =
+            new ConcurrentHashMap<>();
+
+    private static volatile SessionSnapshot cachedSession = null;
+    private static volatile long cachedSessionAtMs = 0L;
+
+    public interface Transport {
+        HttpReply post(String url, String authHeader, Map<String, String> headers, String jsonBody)
+                throws IOException;
+    }
+
+    public static final class HttpReply {
+        public final int statusCode;
+        public final String body;
+
+        public HttpReply(final int statusCode, final String body) {
+            this.statusCode = statusCode;
+            this.body = body;
+        }
+    }
+
+    public static final class SessionSnapshot {
+        public final String dsid;
+        public final String token;
+        public final Map<String, String> anisetteHeaders;
+
+        public SessionSnapshot(
+                final String dsid,
+                final String token,
+                final Map<String, String> anisetteHeaders) {
+            this.dsid = dsid;
+            this.token = token;
+            this.anisetteHeaders = anisetteHeaders;
+        }
+    }
+
+    public static final class AuthExpiredException extends RuntimeException {
+        public AuthExpiredException(final String message) {
+            super(message);
+        }
+    }
+
+    static final class KeyEntry {
+        final String hashedAdvKeyB64;
+        final byte[] privateKey28;
+
+        KeyEntry(final String hashedAdvKeyB64, final byte[] privateKey28) {
+            this.hashedAdvKeyB64 = hashedAdvKeyB64;
+            this.privateKey28 = privateKey28;
+        }
+    }
+
+    private NativeFindMyFetcher() {
+    }
+
+    public static void invalidateSessionCache() {
+        cachedSession = null;
+        cachedSessionAtMs = 0L;
+    }
+
+    public static SessionSnapshot parseSessionJson(final String jsonStr) {
+        if (jsonStr == null || jsonStr.isBlank()) {
+            return null;
+        }
+        try {
+            final JSONObject obj = new JSONObject(jsonStr);
+            final String dsid = obj.optString("dsid", "");
+            final String token = obj.optString("token", "");
+            final JSONObject hObj = obj.optJSONObject("headers");
+            if (dsid.isEmpty() || token.isEmpty() || hObj == null) {
+                return null;
+            }
+            final Map<String, String> headers = new LinkedHashMap<>();
+            final JSONArray names = hObj.names();
+            if (names != null) {
+                for (int i = 0; i < names.length(); i++) {
+                    final String k = names.optString(i, "");
+                    if (!k.isEmpty()) {
+                        headers.put(k, hObj.optString(k, ""));
+                    }
+                }
+            }
+            return new SessionSnapshot(dsid, token, headers);
+        } catch (final Exception e) {
+            Log.w(TAG, "Failed to parse native session snapshot", e);
+            return null;
+        }
+    }
+
+    public static SessionSnapshot getOrRefreshSession(final Supplier<SessionSnapshot> supplier) {
+        final long now = System.currentTimeMillis();
+        final SessionSnapshot snap = cachedSession;
+        if (snap != null && (now - cachedSessionAtMs) < SESSION_TTL_MS) {
+            return snap;
+        }
+        synchronized (NativeFindMyFetcher.class) {
+            final long nowLocked = System.currentTimeMillis();
+            if (cachedSession != null && (nowLocked - cachedSessionAtMs) < SESSION_TTL_MS) {
+                return cachedSession;
+            }
+            final SessionSnapshot fresh = supplier.get();
+            if (fresh != null) {
+                cachedSession = fresh;
+                cachedSessionAtMs = nowLocked;
+            }
+            return fresh;
+        }
+    }
+
+    public static FetchResult fetchOpenHaystackRequests(
+            final List<AccessoryRequest> requests,
+            final Supplier<SessionSnapshot> sessionSupplier) {
+        return fetchOpenHaystackRequests(requests, sessionSupplier, defaultTransport());
+    }
+
+    static FetchResult fetchOpenHaystackRequests(
+            final List<AccessoryRequest> requests,
+            final Supplier<SessionSnapshot> sessionSupplier,
+            final Transport transport) {
+        final SessionSnapshot session = getOrRefreshSession(sessionSupplier);
+        if (session == null) {
+            throw new AuthExpiredException("No native FindMy session snapshot available");
+        }
+
+        final String basicAuth = "Basic " + NativeFindMyCrypto.encodeBase64(
+                (session.dsid + ":" + session.token).getBytes(StandardCharsets.UTF_8));
+
+        final long nowMs = System.currentTimeMillis();
+        final long endTs = (nowMs / 1000L) * 1000L;
+        final long startTs = endTs - SEVEN_DAYS_MS;
+
+        final Map<String, List<BeaconLocationReport>> results = new HashMap<>();
+        final Map<String, String> updatedAccessoryJson = new HashMap<>();
+        final Set<String> emptySet = Collections.emptySet();
+
+        for (final AccessoryRequest req : requests) {
+            final String beaconId = req.getBeaconId();
+            final String json = req.getAccessoryJson();
+            final List<KeyEntry> keys = keysForAccessory(json);
+            if (keys.isEmpty()) {
+                results.put(beaconId, Collections.emptyList());
+                updatedAccessoryJson.put(beaconId, json);
+                continue;
+            }
+
+            final Map<String, byte[]> hashToPriv = new HashMap<>(keys.size() * 2);
+            final List<String> hashedIds = new ArrayList<>(keys.size());
+            for (final KeyEntry entry : keys) {
+                hashToPriv.put(entry.hashedAdvKeyB64, entry.privateKey28);
+                hashedIds.add(entry.hashedAdvKeyB64);
+            }
+
+            try {
+                final List<BeaconLocationReport> reports = fetchAllBatchesConcurrent(
+                        beaconId, hashedIds, hashToPriv, startTs, endTs, basicAuth, session.anisetteHeaders, transport);
+                results.put(beaconId, reports);
+                updatedAccessoryJson.put(beaconId, json);
+            } catch (final AuthExpiredException authErr) {
+                invalidateSessionCache();
+                throw authErr;
+            }
+        }
+
+        return new FetchResult(results, updatedAccessoryJson, emptySet, emptySet);
+    }
+
+    private static List<BeaconLocationReport> fetchAllBatchesConcurrent(
+            final String beaconId,
+            final List<String> hashedIds,
+            final Map<String, byte[]> hashToPriv,
+            final long startTs,
+            final long endTs,
+            final String basicAuth,
+            final Map<String, String> headers,
+            final Transport transport) {
+        final int batchSize = hashedIds.size() <= 3 ? Math.max(1, hashedIds.size()) : INITIAL_BATCH_KEYS;
+        final List<List<String>> batches = chunk(hashedIds, batchSize);
+        final List<BatchOutcome> firstPass = executeBatchesParallel(
+                batches, hashToPriv, startTs, endTs, basicAuth, headers, transport);
+
+        final List<BeaconLocationReport> collected = new ArrayList<>();
+        final List<List<String>> denseSubBatches = new ArrayList<>();
+        final List<Integer> denseParents = new ArrayList<>();
+
+        for (int i = 0; i < firstPass.size(); i++) {
+            final BatchOutcome outcome = firstPass.get(i);
+            if (outcome.reports.size() >= DENSE_SPLIT_THRESHOLD && batches.get(i).size() > SUB_BATCH_KEYS) {
+                denseParents.add(i);
+                denseSubBatches.addAll(chunk(batches.get(i), SUB_BATCH_KEYS));
+            } else {
+                collected.addAll(outcome.reports);
+            }
+        }
+
+        if (!denseSubBatches.isEmpty()) {
+            final List<BatchOutcome> refined = executeBatchesParallel(
+                    denseSubBatches, hashToPriv, startTs, endTs, basicAuth, headers, transport);
+            final List<BeaconLocationReport> refinedReports = new ArrayList<>();
+            for (final BatchOutcome out : refined) {
+                refinedReports.addAll(out.reports);
+            }
+            int firstPassDenseTotal = 0;
+            for (final int parentIdx : denseParents) {
+                firstPassDenseTotal += firstPass.get(parentIdx).reports.size();
+            }
+            if (refinedReports.size() > firstPassDenseTotal) {
+                collected.addAll(refinedReports);
+            } else {
+                for (final int parentIdx : denseParents) {
+                    collected.addAll(firstPass.get(parentIdx).reports);
+                }
+            }
+        }
+
+        final Map<String, BeaconLocationReport> deduped = new LinkedHashMap<>();
+        for (final BeaconLocationReport r : collected) {
+            final String hash = BeaconLocationReportHasher.getSha256HashFor(beaconId, r);
+            final BeaconLocationReport existing = deduped.get(hash);
+            if (existing == null || r.getHorizontalAccuracy() < existing.getHorizontalAccuracy()) {
+                deduped.put(hash, r);
+            }
+        }
+
+        final List<BeaconLocationReport> sorted = new ArrayList<>(deduped.values());
+        sorted.sort(Comparator.comparingLong(BeaconLocationReport::getTimestamp));
+        Log.i(TAG, String.format(
+                Locale.US,
+                "Native fetcher retrieved %d deduplicated reports across %d keys (%d initial + %d refined batches)",
+                sorted.size(),
+                hashedIds.size(),
+                batches.size(),
+                denseSubBatches.size()));
+        return sorted;
+    }
+
+    private static List<BatchOutcome> executeBatchesParallel(
+            final List<List<String>> batches,
+            final Map<String, byte[]> hashToPriv,
+            final long startTs,
+            final long endTs,
+            final String basicAuth,
+            final Map<String, String> headers,
+            final Transport transport) {
+        if (batches.size() == 1) {
+            try {
+                return Collections.singletonList(
+                        fetchSingleBatch(batches.get(0), hashToPriv, startTs, endTs, basicAuth, headers, transport));
+            } catch (final AuthExpiredException e) {
+                throw e;
+            } catch (final Exception e) {
+                throw new RuntimeException("Native batch fetch failed", e);
+            }
+        }
+
+        final List<Callable<BatchOutcome>> tasks = new ArrayList<>(batches.size());
+        for (final List<String> batch : batches) {
+            tasks.add(() -> fetchSingleBatch(batch, hashToPriv, startTs, endTs, basicAuth, headers, transport));
+        }
+
+        final List<BatchOutcome> out = new ArrayList<>(batches.size());
+        int failures = 0;
+        Exception lastErr = null;
+        try {
+            final List<Future<BatchOutcome>> futures = WORKER_POOL.invokeAll(tasks);
+            for (final Future<BatchOutcome> fut : futures) {
+                try {
+                    out.add(fut.get());
+                } catch (final Exception ex) {
+                    final Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                    if (cause instanceof AuthExpiredException) {
+                        throw (AuthExpiredException) cause;
+                    }
+                    failures++;
+                    lastErr = cause instanceof Exception ? (Exception) cause : new RuntimeException(cause);
+                    out.add(new BatchOutcome(Collections.emptyList()));
+                }
+            }
+        } catch (final InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("Interrupted while fetching reports", ie);
+        }
+
+        if (failures == batches.size() && lastErr != null) {
+            throw new RuntimeException("All native report batches failed", lastErr);
+        }
+        return out;
+    }
+
+    private static BatchOutcome fetchSingleBatch(
+            final List<String> primaryIds,
+            final Map<String, byte[]> hashToPriv,
+            final long startTs,
+            final long endTs,
+            final String basicAuth,
+            final Map<String, String> headers,
+            final Transport transport) throws Exception {
+        final String reqBody = buildRequestBody(primaryIds, startTs, endTs);
+
+        HttpReply reply = null;
+        for (int attempt = 0; attempt <= EMPTY_RESPONSE_RETRIES; attempt++) {
+            reply = transport.post(FETCH_ENDPOINT, basicAuth, headers, reqBody);
+            if (reply.statusCode == 401) {
+                throw new AuthExpiredException("Apple returned HTTP 401 on native fetch");
+            }
+            if (reply.statusCode == 200 && reply.body != null && !reply.body.trim().isEmpty()) {
+                break;
+            }
+            if (reply.statusCode != 200) {
+                throw new IOException("Apple returned HTTP " + reply.statusCode);
+            }
+            if (attempt < EMPTY_RESPONSE_RETRIES) {
+                Thread.sleep(500L * (attempt + 1));
+            }
+        }
+
+        if (reply == null || reply.body == null || reply.body.trim().isEmpty()) {
+            return new BatchOutcome(Collections.emptyList());
+        }
+
+        final JSONObject resp = new JSONObject(reply.body);
+        final JSONObject acsn = resp.optJSONObject("acsnLocations");
+        if (acsn == null || !"200".equals(acsn.optString("statusCode"))) {
+            final String code = acsn != null ? acsn.optString("statusCode") : resp.optString("statusCode");
+            throw new IOException("Unexpected Apple acsnLocations statusCode: " + code);
+        }
+
+        final JSONArray payloads = acsn.optJSONArray("locationPayload");
+        if (payloads == null || payloads.length() == 0) {
+            return new BatchOutcome(Collections.emptyList());
+        }
+
+        final List<BeaconLocationReport> reports = new ArrayList<>();
+        for (int i = 0; i < payloads.length(); i++) {
+            final JSONObject keyObj = payloads.optJSONObject(i);
+            if (keyObj == null) {
+                continue;
+            }
+            final String id = keyObj.optString("id", "");
+            final byte[] priv = hashToPriv.get(id);
+            if (priv == null) {
+                continue;
+            }
+            final JSONArray locInfos = keyObj.optJSONArray("locationInfo");
+            if (locInfos == null) {
+                continue;
+            }
+            for (int j = 0; j < locInfos.length(); j++) {
+                final String payloadB64 = locInfos.optString(j, "");
+                if (payloadB64.isEmpty()) {
+                    continue;
+                }
+                try {
+                    final byte[] rawPayload = NativeFindMyCrypto.decodeBase64(payloadB64);
+                    final NativeFindMyCrypto.DecryptedReport dec =
+                            NativeFindMyCrypto.decryptReportPayload(priv, rawPayload);
+                    reports.add(BeaconLocationReport.builder()
+                            .publishedAt(dec.timestampMs)
+                            .description("")
+                            .timestamp(dec.timestampMs)
+                            .confidence(dec.confidence)
+                            .latitude(dec.latitude)
+                            .longitude(dec.longitude)
+                            .horizontalAccuracy(dec.horizontalAccuracy)
+                            .status(dec.status)
+                            .build());
+                } catch (final Exception decryptErr) {
+                    Log.w(TAG, "Skipping malformed/undecryptable report entry: " + decryptErr.getMessage());
+                }
+            }
+        }
+        return new BatchOutcome(reports);
+    }
+
+    private static String buildRequestBody(
+            final List<String> primaryIds,
+            final long startTs,
+            final long endTs) throws Exception {
+        final JSONObject clientCtx = new JSONObject();
+        clientCtx.put("clientBundleIdentifier", "com.apple.icloud.searchpartyuseragent");
+        clientCtx.put("policy", "foregroundClient");
+
+        final JSONObject fetchItem = new JSONObject();
+        fetchItem.put("ownedDeviceIds", new JSONArray());
+        fetchItem.put("keyType", 1);
+        fetchItem.put("startDate", startTs);
+        fetchItem.put("startDateSecondary", startTs);
+        fetchItem.put("endDate", endTs);
+        fetchItem.put("primaryIds", new JSONArray(primaryIds));
+        fetchItem.put("secondaryIds", new JSONArray());
+
+        final JSONArray fetchArr = new JSONArray();
+        fetchArr.put(fetchItem);
+
+        final JSONObject root = new JSONObject();
+        root.put("clientContext", clientCtx);
+        root.put("fetch", fetchArr);
+        return root.toString();
+    }
+
+    static List<KeyEntry> keysForAccessory(final String accessoryJson) {
+        if (!ExternalAccessory.isOpenHaystack(accessoryJson)) {
+            return Collections.emptyList();
+        }
+        final String cacheKey = sha256Hex(accessoryJson);
+        final List<KeyEntry> cached = KEY_INDEX_CACHE.get(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
+        try {
+            final JSONObject obj = new JSONObject(accessoryJson);
+            final JSONArray arr = obj.optJSONArray("private_keys");
+            if (arr == null || arr.length() == 0) {
+                return Collections.emptyList();
+            }
+            final List<KeyEntry> list = new ArrayList<>(arr.length());
+            final Set<String> seenHashes = new HashSet<>(arr.length() * 2);
+            for (int i = 0; i < arr.length(); i++) {
+                final String hex = arr.optString(i, "").trim();
+                if (hex.length() != 56) {
+                    continue;
+                }
+                final byte[] priv = NativeFindMyCrypto.hexToBytes(hex);
+                final String hashedAdv = NativeFindMyCrypto.deriveHashedAdvKeyB64(priv);
+                if (seenHashes.add(hashedAdv)) {
+                    list.add(new KeyEntry(hashedAdv, priv));
+                }
+            }
+            if (KEY_INDEX_CACHE.size() > 64) {
+                KEY_INDEX_CACHE.clear();
+            }
+            KEY_INDEX_CACHE.put(cacheKey, list);
+            return list;
+        } catch (final Exception e) {
+            Log.w(TAG, "Failed to build key index for accessory", e);
+            return Collections.emptyList();
+        }
+    }
+
+    private static List<List<String>> chunk(final List<String> items, final int size) {
+        final List<List<String>> out = new ArrayList<>((items.size() + size - 1) / size);
+        for (int i = 0; i < items.size(); i += size) {
+            out.add(items.subList(i, Math.min(items.size(), i + size)));
+        }
+        return out;
+    }
+
+    private static String sha256Hex(final String text) {
+        try {
+            final byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(text.getBytes(StandardCharsets.UTF_8));
+            final StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (final byte b : digest) {
+                sb.append(String.format(Locale.US, "%02x", b));
+            }
+            return sb.toString();
+        } catch (final Exception e) {
+            return String.valueOf(text.hashCode());
+        }
+    }
+
+    private static Transport defaultTransport() {
+        return (urlStr, authHeader, headers, jsonBody) -> {
+            final HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            try {
+                conn.setRequestMethod("POST");
+                conn.setDoOutput(true);
+                conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+                conn.setReadTimeout(READ_TIMEOUT_MS);
+                conn.setRequestProperty("Authorization", authHeader);
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                conn.setRequestProperty("Accept", "application/json");
+                conn.setRequestProperty("Connection", "keep-alive");
+                if (headers != null) {
+                    for (final Map.Entry<String, String> entry : headers.entrySet()) {
+                        conn.setRequestProperty(entry.getKey(), entry.getValue());
+                    }
+                }
+                final byte[] payload = jsonBody.getBytes(StandardCharsets.UTF_8);
+                conn.setFixedLengthStreamingMode(payload.length);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(payload);
+                }
+                final int code = conn.getResponseCode();
+                final InputStream in = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
+                if (in == null) {
+                    return new HttpReply(code, "");
+                }
+                try (InputStream stream = in;
+                     ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                    final byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = stream.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                    }
+                    return new HttpReply(code, new String(out.toByteArray(), StandardCharsets.UTF_8));
+                }
+            } catch (final IOException ioe) {
+                conn.disconnect();
+                throw ioe;
+            }
+        };
+    }
+
+    private static final class BatchOutcome {
+        final List<BeaconLocationReport> reports;
+
+        BatchOutcome(final List<BeaconLocationReport> reports) {
+            this.reports = reports;
+        }
+    }
+}

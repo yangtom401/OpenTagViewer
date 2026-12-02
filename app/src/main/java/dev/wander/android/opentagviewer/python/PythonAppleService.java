@@ -6,6 +6,7 @@ import com.chaquo.python.Kwarg;
 import com.chaquo.python.PyObject;
 import com.chaquo.python.Python;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -14,6 +15,8 @@ import java.util.List;
 import java.util.Map;
 
 import dev.wander.android.opentagviewer.data.model.BeaconLocationReport;
+import dev.wander.android.opentagviewer.source.ExternalAccessory;
+import dev.wander.android.opentagviewer.source.nativefindmy.NativeFindMyFetcher;
 import io.reactivex.rxjava3.core.Observable;
 import io.reactivex.rxjava3.schedulers.Schedulers;
 import java.util.HashSet;
@@ -41,6 +44,7 @@ public class PythonAppleService {
         final PythonAppleService previous = INSTANCE;
 
         INSTANCE = new PythonAppleService(account);
+        NativeFindMyFetcher.invalidateSessionCache();
 
         if (previous != null && previous.account != account) {
             closeQuietly(previous.account);
@@ -58,6 +62,7 @@ public class PythonAppleService {
     public static void forget() {
         final PythonAppleService previous = INSTANCE;
         INSTANCE = null;
+        NativeFindMyFetcher.invalidateSessionCache();
 
         if (previous != null) {
             closeQuietly(previous.account);
@@ -144,29 +149,32 @@ public class PythonAppleService {
                 return emptyResult();
             }
 
-            return PythonLock.holding(() -> {
-                final PythonAppleAccount fetchWith = this.accountToFetchWith();
-                if (fetchWith == null) {
-                    return emptyResult();
+            final List<AccessoryRequest> nativeReqs = new ArrayList<>();
+            final List<AccessoryRequest> pythonReqs = new ArrayList<>();
+            for (final AccessoryRequest req : requests) {
+                if (ExternalAccessory.isOpenHaystack(req.getAccessoryJson())) {
+                    nativeReqs.add(req);
+                } else {
+                    pythonReqs.add(req);
                 }
+            }
 
-                var py = Python.getInstance();
-                var module = py.getModule(MODULE_MAIN);
-
-                var returned = module.callAttr(
-                        "getLastReports",
-                        new Kwarg("account", fetchWith.getAccountObj()),
-                        new Kwarg("idToAccessoryData", requests),
-                        new Kwarg("hoursBack", hoursToGoBack)
-                );
-
-                if (returned == null) {
-                    Log.e(TAG, "python call to getLastReports resulted in error (check python logs for details)");
-                    throw new PythonAppleFindMyException("Error while retrieving last reports for account via python!");
+            FetchResult merged = emptyResult();
+            if (!nativeReqs.isEmpty()) {
+                try {
+                    merged = mergeResults(merged, NativeFindMyFetcher.fetchOpenHaystackRequests(
+                            nativeReqs, this::fetchNativeSessionSnapshot));
+                } catch (final Exception nativeErr) {
+                    Log.w(TAG, "Native OpenHaystack fetch fell back to Python: " + nativeErr.getMessage());
+                    pythonReqs.addAll(nativeReqs);
                 }
+            }
 
-                return mapResults(returned);
-            });
+            if (!pythonReqs.isEmpty()) {
+                final FetchResult pyRes = fetchLastReportsPython(pythonReqs, hoursToGoBack);
+                merged = mergeResults(merged, pyRes);
+            }
+            return merged;
         }).subscribeOn(Schedulers.io());
     }
 
@@ -176,31 +184,123 @@ public class PythonAppleService {
                 return emptyResult();
             }
 
-            return PythonLock.holding(() -> {
-                final PythonAppleAccount fetchWith = this.accountToFetchWith();
-                if (fetchWith == null) {
-                    return emptyResult();
+            final List<AccessoryRequest> nativeReqs = new ArrayList<>();
+            final List<AccessoryRequest> pythonReqs = new ArrayList<>();
+            for (final AccessoryRequest req : requests) {
+                if (ExternalAccessory.isOpenHaystack(req.getAccessoryJson())) {
+                    nativeReqs.add(req);
+                } else {
+                    pythonReqs.add(req);
                 }
+            }
 
-                var py = Python.getInstance();
-                var module = py.getModule(MODULE_MAIN);
-
-                var returned = module.callAttr(
-                        "getReports",
-                        new Kwarg("account", fetchWith.getAccountObj()),
-                        new Kwarg("idToAccessoryData", requests),
-                        new Kwarg("unixStartMs", startTimeUnixMS),
-                        new Kwarg("unixEndMs", endTimeUnixMS)
-                );
-
-                if (returned == null) {
-                    Log.e(TAG, "python call to getReports resulted in error (check python logs for details)");
-                    throw new PythonAppleFindMyException("Error while retrieving time ranged reports for account via python!");
+            FetchResult merged = emptyResult();
+            if (!nativeReqs.isEmpty()) {
+                try {
+                    merged = mergeResults(merged, NativeFindMyFetcher.fetchOpenHaystackRequests(
+                            nativeReqs, this::fetchNativeSessionSnapshot));
+                } catch (final Exception nativeErr) {
+                    Log.w(TAG, "Native ranged OpenHaystack fetch fell back to Python: " + nativeErr.getMessage());
+                    pythonReqs.addAll(nativeReqs);
                 }
+            }
 
-                return mapResults(returned);
-            });
+            if (!pythonReqs.isEmpty()) {
+                final FetchResult pyRes = fetchReportsBetweenPython(pythonReqs, startTimeUnixMS, endTimeUnixMS);
+                merged = mergeResults(merged, pyRes);
+            }
+            return merged;
         }).subscribeOn(Schedulers.io());
+    }
+
+    private NativeFindMyFetcher.SessionSnapshot fetchNativeSessionSnapshot() {
+        return PythonLock.holding(() -> {
+            final PythonAppleAccount fetchWith = this.accountToFetchWith();
+            if (fetchWith == null) {
+                return null;
+            }
+            final var module = Python.getInstance().getModule(MODULE_MAIN);
+            final var snapObj = module.callAttr(
+                    "getNativeSessionSnapshot",
+                    new Kwarg("account", fetchWith.getAccountObj()));
+            return snapObj == null ? null : NativeFindMyFetcher.parseSessionJson(snapObj.toString());
+        });
+    }
+
+    private FetchResult fetchLastReportsPython(
+            final List<AccessoryRequest> requests,
+            final int hoursToGoBack) {
+        return PythonLock.holding(() -> {
+            final PythonAppleAccount fetchWith = this.accountToFetchWith();
+            if (fetchWith == null) {
+                return emptyResult();
+            }
+
+            var py = Python.getInstance();
+            var module = py.getModule(MODULE_MAIN);
+
+            var returned = module.callAttr(
+                    "getLastReports",
+                    new Kwarg("account", fetchWith.getAccountObj()),
+                    new Kwarg("idToAccessoryData", requests),
+                    new Kwarg("hoursBack", hoursToGoBack)
+            );
+
+            if (returned == null) {
+                Log.e(TAG, "python call to getLastReports resulted in error (check python logs for details)");
+                throw new PythonAppleFindMyException("Error while retrieving last reports for account via python!");
+            }
+
+            return mapResults(returned);
+        });
+    }
+
+    private FetchResult fetchReportsBetweenPython(
+            final List<AccessoryRequest> requests,
+            final long startTimeUnixMS,
+            final long endTimeUnixMS) {
+        return PythonLock.holding(() -> {
+            final PythonAppleAccount fetchWith = this.accountToFetchWith();
+            if (fetchWith == null) {
+                return emptyResult();
+            }
+
+            var py = Python.getInstance();
+            var module = py.getModule(MODULE_MAIN);
+
+            var returned = module.callAttr(
+                    "getReports",
+                    new Kwarg("account", fetchWith.getAccountObj()),
+                    new Kwarg("idToAccessoryData", requests),
+                    new Kwarg("unixStartMs", startTimeUnixMS),
+                    new Kwarg("unixEndMs", endTimeUnixMS)
+            );
+
+            if (returned == null) {
+                Log.e(TAG, "python call to getReports resulted in error (check python logs for details)");
+                throw new PythonAppleFindMyException("Error while retrieving time ranged reports for account via python!");
+            }
+
+            return mapResults(returned);
+        });
+    }
+
+    private static FetchResult mergeResults(final FetchResult a, final FetchResult b) {
+        if (a.getReports().isEmpty() && a.getUpdatedAccessoryJson().isEmpty()) {
+            return b;
+        }
+        if (b.getReports().isEmpty() && b.getUpdatedAccessoryJson().isEmpty()) {
+            return a;
+        }
+        final Map<String, List<BeaconLocationReport>> reports = new HashMap<>(a.getReports());
+        reports.putAll(b.getReports());
+        final Map<String, String> updatedJson = new HashMap<>(a.getUpdatedAccessoryJson());
+        updatedJson.putAll(b.getUpdatedAccessoryJson());
+        final Set<String> exhausted = new HashSet<>(a.getExhaustedWideSearch());
+        exhausted.addAll(b.getExhaustedWideSearch());
+        final Set<String> wide = new HashSet<>(a.getWideSearch());
+        wide.addAll(b.getWideSearch());
+        return new FetchResult(reports, updatedJson, exhausted, wide);
     }
 
     private static FetchResult emptyResult() {

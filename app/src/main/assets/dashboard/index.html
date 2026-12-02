@@ -1763,19 +1763,22 @@
             }
           }
         },
-        setTracks: function (beaconId, rangeKey, pts) {
+        setTracks: function (beaconId, rangeKey, pts, isFinal) {
           if (selectedBeacon() && selectedBeacon().id !== beaconId) return;
-          state.trackLoading = false;
+          var prevCount = state.tracks ? state.tracks.length : 0;
+          state.trackLoading = isFinal === false;
           state.trackRange = rangeKey;
           state.tracks = (pts || []).slice().sort(function (a, b) { return a.ts - b.ts; });
           state.trackIdx = state.tracks.length ? state.tracks.length - 1 : -1;
           renderTrackOverlay();
           renderSheet();
-          if (state.tracks.length > 1) {
-            var bounds = L.latLngBounds(state.tracks.map(function (p) { return toMapPt(p.lat, p.lng); }));
-            map.fitBounds(bounds, { padding: [55, 70], maxZoom: 16 });
-          } else if (state.tracks.length === 1) {
-            map.setView(toMapPt(state.tracks[0].lat, state.tracks[0].lng), 16);
+          if (prevCount === 0 || Math.abs(state.tracks.length - prevCount) > 0) {
+            if (state.tracks.length > 1) {
+              var bounds = L.latLngBounds(state.tracks.map(function (p) { return toMapPt(p.lat, p.lng); }));
+              map.fitBounds(bounds, { padding: [55, 70], maxZoom: 16 });
+            } else if (state.tracks.length === 1) {
+              map.setView(toMapPt(state.tracks[0].lat, state.tracks[0].lng), 16);
+            }
           }
         }
       };

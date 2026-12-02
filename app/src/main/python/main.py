@@ -1012,6 +1012,31 @@ def closeAccount(account: AppleAccount) -> bool:
         return False
 
 
+def getNativeSessionSnapshot(account: AppleAccount) -> str | None:
+    """
+    Return the active session's Basic credentials and Anisette headers as JSON so
+    native Java can query Apple endpoints concurrently without Python GIL overhead.
+    """
+    if account is None:
+        return None
+    try:
+        dsid = account.dsid
+        token = account.service_tokens.get("searchPartyToken")
+        if not dsid or not token:
+            return None
+        headers = account.get_anisette_headers()
+        if not headers:
+            return None
+        return json.dumps({
+            "dsid": str(dsid),
+            "token": str(token),
+            "headers": {str(k): str(v) for k, v in headers.items()},
+        })
+    except Exception:
+        print(f"getNativeSessionSnapshot failed: {traceback.format_exc()}")
+        return None
+
+
 def convertPlistToJson(
         plistXmlString: str,
         alignmentPlistXmlString: str | None = None) -> str | None:

@@ -43,6 +43,7 @@ import dev.wander.android.opentagviewer.anisette.AppleLibraryCrashReport;
 import dev.wander.android.opentagviewer.anisette.MacCoreAdiFetcher;
 import dev.wander.android.opentagviewer.ui.error.ErrorReportActivity;
 import dev.wander.android.opentagviewer.db.repo.model.UserSettings;
+import dev.wander.android.opentagviewer.service.web.AnisetteSpeedRace;
 import dev.wander.android.opentagviewer.service.web.GithubRawUtilityFilesService;
 import dev.wander.android.opentagviewer.service.web.sidestore.AnisetteServerSuggestion;
 import dev.wander.android.opentagviewer.ui.extensions.AppAutoCompleteTextView;
@@ -586,22 +587,44 @@ public class SharedMainSettingsManager {
         }));
 
         var disp = this.github.getSuggestedServers().subscribe(suggestedServers -> {
-            this.context.runOnUiThread(() -> {
-                // add them to the suggested servers list!
-
+            final List<String> snapshot;
+            synchronized (this.urlOptions) {
                 Optional.ofNullable(this.currentUserSettings.getAnisetteServerUrl())
                         .ifPresent(urlOptions::add);
 
                 suggestedServers.getServers().stream()
                         .map(AnisetteServerSuggestion::getAddress)
                         .forEach(urlOptions::add);
+                snapshot = Arrays.asList(this.urlOptions.toArray(new String[0]));
+            }
 
-                String[] optionsArray = this.urlOptions.toArray(new String[0]);
+            this.context.runOnUiThread(() -> {
+                String[] optionsArray = snapshot.toArray(new String[0]);
                 Arrays.sort(optionsArray);
-
                 urlTextInput.setSimpleItems(optionsArray);
-
             });
+
+            var raceDisp = AnisetteSpeedRace.race(snapshot)
+                    .subscribe(ranked -> {
+                        if (ranked.isEmpty()) {
+                            return;
+                        }
+                        this.context.runOnUiThread(() -> {
+                            final String[] sortedHealthy = ranked.stream()
+                                    .map(r -> r.url)
+                                    .toArray(String[]::new);
+                            urlTextInput.setSimpleItems(sortedHealthy);
+
+                            final String cur = this.currentUserSettings.getAnisetteServerUrl();
+                            if ((cur == null || cur.isBlank()) && sortedHealthy.length > 0) {
+                                final String fastest = sortedHealthy[0];
+                                urlTextInput.setText(fastest, false);
+                                if (this.validateAnisetteUrl(fastest)) {
+                                    this.onNewAnisetteUrlSelectedCallback.accept(fastest);
+                                }
+                            }
+                        });
+                    }, err -> Log.w(TAG, "Anisette speed race failed", err));
         }, error -> Log.e(TAG, "Error occurred while fetching servers", error));
     }
 

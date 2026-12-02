@@ -14,10 +14,18 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import dev.wander.android.opentagviewer.util.geo.GeoCoordUtil;
 
@@ -36,6 +44,7 @@ public final class AmapFreeAddressLookup implements AddressLookup {
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36";
 
     private static final ConcurrentHashMap<String, String> SHARED_CACHE = new ConcurrentHashMap<>();
+    private static final ExecutorService GEO_POOL = Executors.newFixedThreadPool(8);
 
     private final Locale locale;
     private final AddressLookup fallback;
@@ -77,6 +86,48 @@ public final class AmapFreeAddressLookup implements AddressLookup {
             }
         }
         return Collections.emptyList();
+    }
+
+    public static String getCachedAddressText(final double wgsLat, final double wgsLng) {
+        final String key = String.format(Locale.US, "%.4f,%.4f", wgsLat, wgsLng);
+        return SHARED_CACHE.get(key);
+    }
+
+    public static Map<String, String> resolveAddressesConcurrent(final List<double[]> wgsCoords) {
+        final Map<String, String> out = new HashMap<>();
+        final Map<String, double[]> uncached = new HashMap<>();
+        for (final double[] pt : wgsCoords) {
+            final String key = String.format(Locale.US, "%.4f,%.4f", pt[0], pt[1]);
+            final String hit = SHARED_CACHE.get(key);
+            if (hit != null) {
+                out.put(key, hit);
+            } else if (!uncached.containsKey(key)) {
+                uncached.put(key, pt);
+            }
+        }
+        if (uncached.isEmpty()) {
+            return out;
+        }
+        final List<Callable<Map.Entry<String, String>>> tasks = new ArrayList<>(uncached.size());
+        for (final Map.Entry<String, double[]> entry : uncached.entrySet()) {
+            tasks.add(() -> Map.entry(
+                    entry.getKey(),
+                    Optional.ofNullable(resolveAddressText(entry.getValue()[0], entry.getValue()[1])).orElse("")));
+        }
+        try {
+            final List<Future<Map.Entry<String, String>>> futures = GEO_POOL.invokeAll(tasks);
+            for (final Future<Map.Entry<String, String>> f : futures) {
+                try {
+                    final Map.Entry<String, String> res = f.get();
+                    out.put(res.getKey(), res.getValue());
+                } catch (final Exception ignored) {
+                    // Leave empty string on individual coordinate failure.
+                }
+            }
+        } catch (final InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
+        return out;
     }
 
     public static String resolveAddressText(final double wgsLat, final double wgsLng) {
