@@ -8,6 +8,7 @@ import org.json.JSONObject;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -54,40 +55,44 @@ public class NativeFindMyFetcherTest {
 
         final NativeFindMyFetcher.Transport fakeTransport = (url, auth, headers, jsonBody) -> {
             callCount.incrementAndGet();
-            final JSONObject reqJson = new JSONObject(jsonBody);
-            final JSONArray primaryIds = reqJson.getJSONArray("fetch")
-                    .getJSONObject(0)
-                    .getJSONArray("primaryIds");
+            try {
+                final JSONObject reqJson = new JSONObject(jsonBody);
+                final JSONArray primaryIds = reqJson.getJSONArray("fetch")
+                        .getJSONObject(0)
+                        .getJSONArray("primaryIds");
 
-            final JSONArray locationPayload = new JSONArray();
-            if (primaryIds.length() > 3) {
-                // First batch (containing key 0..24): pretend capped at 8 reports when >= 25 keys!
-                final String firstId = primaryIds.getString(0);
-                if (firstId.equals(hashedKeys.get(0))) {
-                    for (int idx = 0; idx < 8; idx++) {
+                final JSONArray locationPayload = new JSONArray();
+                if (primaryIds.length() > 3) {
+                    // First batch (containing key 0..24): pretend capped at 8 reports when >= 25 keys!
+                    final String firstId = primaryIds.getString(0);
+                    if (firstId.equals(hashedKeys.get(0))) {
+                        for (int idx = 0; idx < 8; idx++) {
+                            locationPayload.put(makePayloadEntry(
+                                    hashedKeys.get(idx), privBytes.get(idx), 750000000 + idx * 60));
+                        }
+                    } else {
                         locationPayload.put(makePayloadEntry(
-                                hashedKeys.get(idx), privBytes.get(idx), 750000000 + idx * 60));
+                                hashedKeys.get(25), privBytes.get(25), 750005000));
                     }
                 } else {
-                    locationPayload.put(makePayloadEntry(
-                            hashedKeys.get(25), privBytes.get(25), 750005000));
-                }
-            } else {
-                subBatchCalls.incrementAndGet();
-                for (int i = 0; i < primaryIds.length(); i++) {
-                    final String id = primaryIds.getString(i);
-                    final int keyIdx = hashedKeys.indexOf(id);
-                    if (keyIdx >= 0 && keyIdx < 12) {
-                        locationPayload.put(makePayloadEntry(
-                                id, privBytes.get(keyIdx), 750000000 + keyIdx * 60));
+                    subBatchCalls.incrementAndGet();
+                    for (int i = 0; i < primaryIds.length(); i++) {
+                        final String id = primaryIds.getString(i);
+                        final int keyIdx = hashedKeys.indexOf(id);
+                        if (keyIdx >= 0 && keyIdx < 12) {
+                            locationPayload.put(makePayloadEntry(
+                                    id, privBytes.get(keyIdx), 750000000 + keyIdx * 60));
+                        }
                     }
                 }
-            }
 
-            final JSONObject acsn = new JSONObject()
-                    .put("statusCode", "200")
-                    .put("locationPayload", locationPayload);
-            return new NativeFindMyFetcher.HttpReply(200, new JSONObject().put("acsnLocations", acsn).toString());
+                final JSONObject acsn = new JSONObject()
+                        .put("statusCode", "200")
+                        .put("locationPayload", locationPayload);
+                return new NativeFindMyFetcher.HttpReply(200, new JSONObject().put("acsnLocations", acsn).toString());
+            } catch (final Exception e) {
+                throw new IOException(e);
+            }
         };
 
         final NativeFindMyFetcher.SessionSnapshot snap = new NativeFindMyFetcher.SessionSnapshot(
