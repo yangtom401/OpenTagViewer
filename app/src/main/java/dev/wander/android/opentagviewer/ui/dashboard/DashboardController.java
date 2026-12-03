@@ -304,14 +304,10 @@ public final class DashboardController {
         }
     }
 
-    private static final long TRACK_MAX_REMOTE_MS = TimeUnit.DAYS.toMillis(7);
-    private static final long INCREMENTAL_OVERLAP_MS = TimeUnit.HOURS.toMillis(2);
-
     private void loadTracksAsync(
             final String beaconId,
             final String rangeKey,
-            final boolean fetchRemote,
-            final boolean fullBackfill) {
+            final boolean forceCheck) {
         final long now = System.currentTimeMillis();
         final long startMs = computeStartMs(now, rangeKey);
 
@@ -319,81 +315,86 @@ public final class DashboardController {
                 this.beaconRepo.getLocationsFor(beaconId, startMs, now)
                         .cache();
 
-        // Phase 1: push cached SQLite points immediately (<15ms) with zero network wait.
+        // Phase 1: push cached SQLite points immediately (<15ms) so switching tabs/ranges feels instant.
         this.disposables.add(
                 localObs
                         .map(list -> serializeReports(list, Collections.emptyMap()))
                         .subscribeOn(Schedulers.io())
                         .observeOn(AndroidSchedulers.mainThread())
                         .subscribe(jsonArr -> {
-                            if (jsonArr.length() > 0 || !fetchRemote) {
-                                pushTracksToWeb(beaconId, rangeKey, jsonArr, !fetchRemote);
+                            if (jsonArr.length() > 0) {
+                                pushTracksToWeb(beaconId, rangeKey, jsonArr, true);
                             }
                         }, err -> Log.w(TAG, "Local track cache read failed", err)));
 
-        // Phase 2: fetch remote updates incrementally from latest stored timestamp (-2h overlap).
-        final Observable<List<BeaconLocationReport>> fullObs;
-        if (fetchRemote) {
-            final long sevenDaysAgo = Math.max(0L, now - TRACK_MAX_REMOTE_MS);
-            final Observable<long[]> windowObs = fullBackfill
-                    ? Observable.just(new long[]{sevenDaysAgo, now})
-                    : this.beaconRepo.newestReportTimeFor(beaconId)
-                            .map(newestOpt -> {
-                                if (newestOpt.isEmpty()) {
-                                    return new long[]{sevenDaysAgo, now};
+        // Phase 2: check silently if all history for this range is already fresh; only query on gap/new data.
+        final BeaconInformation info = this.host.getBeaconInfo(beaconId);
+        final PythonAppleService liveApple = this.host.getAppleService();
+        final Map<String, String> reqMap = BeaconRepository.plistFallback(
+                beaconId, info != null ? info.getOwnedBeaconPlistRaw() : null);
+
+        final Observable<List<BeaconLocationReport>> syncAndMergeObs = Observable.zip(
+                        this.beaconRepo.toAccessoryRequests(reqMap),
+                        this.beaconRepo.newestReportTimeFor(beaconId),
+                        localObs,
+                        (reqs, newestOpt, local) -> {
+                            if (reqs.isEmpty()) {
+                                return local;
+                            }
+                            final var req = reqs.get(0);
+                            final String keySig = TrackSyncCoordinator.computeKeySignature(req.getAccessoryJson());
+                            final TrackSyncCoordinator.SyncState prev =
+                                    TrackSyncCoordinator.loadState(this.activity, beaconId);
+                            final TrackSyncCoordinator.Plan plan = TrackSyncCoordinator.planSync(
+                                    prev,
+                                    keySig,
+                                    rangeKey,
+                                    newestOpt.orElse(null),
+                                    now,
+                                    forceCheck);
+
+                            if (plan.action == TrackSyncCoordinator.Action.NONE) {
+                                return local;
+                            }
+
+                            final List<BeaconLocationReport> fetched = Observable.fromIterable(reqs)
+                                    .concatMap(r -> ReportSources.create(this.activity).fetch(
+                                            r,
+                                            plan.startMs,
+                                            plan.endMs,
+                                            false,
+                                            liveApple == null
+                                                    ? null
+                                                    : liveApple.getReportsBetween(
+                                                            List.of(r), plan.startMs, plan.endMs)))
+                                    .flatMap(this.beaconRepo::storeFetchResult)
+                                    .map(map -> Optional.ofNullable(map.get(beaconId))
+                                            .orElseGet(Collections::emptyList))
+                                    .defaultIfEmpty(Collections.emptyList())
+                                    .onErrorReturn(err -> {
+                                        Log.w(TAG, "Background track sync skipped; keeping local DB", err);
+                                        return Collections.emptyList();
+                                    })
+                                    .blockingFirst();
+
+                            TrackSyncCoordinator.recordFetch(
+                                    this.activity,
+                                    beaconId,
+                                    req.getAccessoryJson(),
+                                    plan.targetCoveredHours,
+                                    now);
+
+                            final List<BeaconLocationReport> inRange = new ArrayList<>();
+                            for (BeaconLocationReport r : fetched) {
+                                if (r.getTimestamp() >= startMs && r.getTimestamp() <= now) {
+                                    inRange.add(r);
                                 }
-                                final long incStart = Math.max(
-                                        sevenDaysAgo, newestOpt.get() - INCREMENTAL_OVERLAP_MS);
-                                return new long[]{
-                                        Math.min(incStart, Math.max(0L, now - TimeUnit.MINUTES.toMillis(1))),
-                                        now
-                                };
-                            });
-
-            final BeaconInformation info = this.host.getBeaconInfo(beaconId);
-            final PythonAppleService liveApple = this.host.getAppleService();
-            final Map<String, String> reqMap = BeaconRepository.plistFallback(
-                    beaconId, info != null ? info.getOwnedBeaconPlistRaw() : null);
-
-            final Observable<List<BeaconLocationReport>> remoteObs = windowObs
-                    .flatMap(win -> {
-                        final long fetchStartMs = win[0];
-                        final long fetchEndMs = win[1];
-                        return this.beaconRepo.toAccessoryRequests(reqMap)
-                                .flatMap(reqs -> Observable.fromIterable(reqs)
-                                        .concatMap(req -> ReportSources.create(this.activity).fetch(
-                                                req,
-                                                fetchStartMs,
-                                                fetchEndMs,
-                                                false,
-                                                liveApple == null
-                                                        ? null
-                                                        : liveApple.getReportsBetween(
-                                                                List.of(req), fetchStartMs, fetchEndMs))));
-                    })
-                    .flatMap(this.beaconRepo::storeFetchResult)
-                    .map(map -> Optional.ofNullable(map.get(beaconId)).orElseGet(Collections::emptyList))
-                    .defaultIfEmpty(Collections.emptyList())
-                    .onErrorReturn(err -> {
-                        Log.w(TAG, "Remote track fetch failed; keeping local DB", err);
-                        return Collections.emptyList();
-                    });
-
-            fullObs = Observable.zip(remoteObs, localObs, (remote, local) -> {
-                final List<BeaconLocationReport> inRange = new ArrayList<>();
-                for (BeaconLocationReport r : remote) {
-                    if (r.getTimestamp() >= startMs && r.getTimestamp() <= now) {
-                        inRange.add(r);
-                    }
-                }
-                return BeaconCombinerUtil.combineAndSort(beaconId, inRange, local);
-            });
-        } else {
-            fullObs = localObs;
-        }
+                            }
+                            return BeaconCombinerUtil.combineAndSort(beaconId, inRange, local);
+                        });
 
         this.disposables.add(
-                fullObs
+                syncAndMergeObs
                         .map(DashboardController::enrichAddresses)
                         .subscribeOn(Schedulers.io())
                         .observeOn(AndroidSchedulers.mainThread())
@@ -565,17 +566,8 @@ public final class DashboardController {
         }
 
         @JavascriptInterface
-        public void loadTracks(final String beaconId, final String rangeKey, final boolean fetchRemote) {
-            loadTracksAsync(beaconId, rangeKey, fetchRemote, false);
-        }
-
-        @JavascriptInterface
-        public void loadTracksMode(
-                final String beaconId,
-                final String rangeKey,
-                final boolean fetchRemote,
-                final boolean fullBackfill) {
-            loadTracksAsync(beaconId, rangeKey, fetchRemote, fullBackfill);
+        public void loadTracks(final String beaconId, final String rangeKey, final boolean forceCheck) {
+            loadTracksAsync(beaconId, rangeKey, forceCheck);
         }
 
         @JavascriptInterface

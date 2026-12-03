@@ -51,6 +51,7 @@ import com.google.android.gms.maps.model.LatLng;
 import dev.wander.android.opentagviewer.ui.importing.ExternalDeviceImporter;
 import dev.wander.android.opentagviewer.ui.importing.ImportChooser;
 import dev.wander.android.opentagviewer.ui.compat.WindowPaddingUtil;
+import dev.wander.android.opentagviewer.ui.dashboard.TrackSyncCoordinator;
 import dev.wander.android.opentagviewer.ui.importing.BundlePasscodeDialog;
 import dev.wander.android.opentagviewer.ui.importing.ImportOutcome;
 import dev.wander.android.opentagviewer.ui.importing.ImportedButNotLocatedDialog;
@@ -3100,14 +3101,22 @@ public class MapsActivity extends AppCompatActivity implements IMapProvider.OnMa
         // **A tag nobody has searched for yet gets the whole week.** Read once for the batch,
         // then applied per accessory - see HOURS_TO_GO_BACK_FIRST_TIME. Everything else keeps
         // the window it asked for.
+        final long fetchedAt = System.currentTimeMillis();
         return this.beaconRepo.neverScanned().flatMap(neverScanned -> RxFlows.oneAtATime(
                 requests,
-                request -> this.fetchFromSources(request,
-                                neverScanned.contains(request.getBeaconId())
-                                        ? HOURS_TO_GO_BACK_FIRST_TIME
-                                        : hoursToGoBack,
-                                askGoogleNow)
-                        .flatMap(this.beaconRepo::storeFetchResult),
+                request -> {
+                    final int effectiveHours = neverScanned.contains(request.getBeaconId())
+                            ? HOURS_TO_GO_BACK_FIRST_TIME
+                            : hoursToGoBack;
+                    return this.fetchFromSources(request, effectiveHours, askGoogleNow)
+                            .flatMap(this.beaconRepo::storeFetchResult)
+                            .doOnNext(__ -> TrackSyncCoordinator.recordFetch(
+                                    this,
+                                    request.getBeaconId(),
+                                    request.getAccessoryJson(),
+                                    effectiveHours,
+                                    fetchedAt));
+                },
                 this::setLongFetchProgress,
                 (request, error) -> {
                     Log.e(TAG, "Failed to fetch reports for beaconId=" + request.getBeaconId()
