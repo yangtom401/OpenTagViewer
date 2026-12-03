@@ -355,25 +355,21 @@ public final class DashboardController {
             final Map<String, String> reqMap = BeaconRepository.plistFallback(
                     beaconId, info != null ? info.getOwnedBeaconPlistRaw() : null);
 
-            final Observable<List<BeaconLocationReport>> remoteObs = Observable.zip(
-                            this.beaconRepo.toAccessoryRequests(reqMap),
-                            windowObs,
-                            (reqs, win) -> new Object[]{reqs, win})
-                    .flatMap(pair -> {
-                        @SuppressWarnings("unchecked")
-                        final List<AccessoryRequest> reqs = (List<AccessoryRequest>) pair[0];
-                        final long[] win = (long[]) pair[1];
+            final Observable<List<BeaconLocationReport>> remoteObs = windowObs
+                    .flatMap(win -> {
                         final long fetchStartMs = win[0];
                         final long fetchEndMs = win[1];
-                        return Observable.fromIterable(reqs)
-                                .concatMap(req -> ReportSources.create(this.activity).fetch(
-                                        req,
-                                        fetchStartMs,
-                                        fetchEndMs,
-                                        false,
-                                        liveApple == null
-                                                ? null
-                                                : liveApple.getReportsBetween(List.of(req), fetchStartMs, fetchEndMs)));
+                        return this.beaconRepo.toAccessoryRequests(reqMap)
+                                .flatMap(reqs -> Observable.fromIterable(reqs)
+                                        .concatMap(req -> ReportSources.create(this.activity).fetch(
+                                                req,
+                                                fetchStartMs,
+                                                fetchEndMs,
+                                                false,
+                                                liveApple == null
+                                                        ? null
+                                                        : liveApple.getReportsBetween(
+                                                                List.of(req), fetchStartMs, fetchEndMs))));
                     })
                     .flatMap(this.beaconRepo::storeFetchResult)
                     .map(map -> Optional.ofNullable(map.get(beaconId)).orElseGet(Collections::emptyList))
