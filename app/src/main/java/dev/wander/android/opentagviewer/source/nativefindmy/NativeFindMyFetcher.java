@@ -30,6 +30,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
+import java.util.zip.GZIPInputStream;
 
 import dev.wander.android.opentagviewer.data.model.BeaconLocationReport;
 import dev.wander.android.opentagviewer.python.AccessoryRequest;
@@ -48,16 +49,19 @@ import dev.wander.android.opentagviewer.util.BeaconLocationReportHasher;
 public final class NativeFindMyFetcher {
     private static final String TAG = NativeFindMyFetcher.class.getSimpleName();
     private static final String FETCH_ENDPOINT = "https://gateway.icloud.com/findmyservice/v2/fetch";
+    private static final String ACSN_ENDPOINT = "https://gateway.icloud.com/acsnservice/fetch";
     private static final long SESSION_TTL_MS = TimeUnit.SECONDS.toMillis(45);
     private static final long SEVEN_DAYS_MS = TimeUnit.DAYS.toMillis(7);
     private static final int BATCH_KEYS = 3;
-    private static final int CONCURRENCY = 8;
+    private static final int CONCURRENCY = 4;
     private static final int CONNECT_TIMEOUT_MS = 10000;
     private static final int READ_TIMEOUT_MS = 15000;
-    private static final int MAX_TRANSIENT_RETRIES = 2;
+    private static final int MAX_TRANSIENT_RETRIES = 4;
 
     private static final ExecutorService WORKER_POOL = Executors.newFixedThreadPool(CONCURRENCY);
     private static final ConcurrentHashMap<String, List<KeyEntry>> KEY_INDEX_CACHE =
+            new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Boolean> LAST_FETCH_INCOMPLETE =
             new ConcurrentHashMap<>();
 
     private static volatile SessionSnapshot cachedSession = null;
@@ -115,6 +119,10 @@ public final class NativeFindMyFetcher {
     public static void invalidateSessionCache() {
         cachedSession = null;
         cachedSessionAtMs = 0L;
+    }
+
+    public static boolean wasLastFetchIncomplete(final String beaconId) {
+        return beaconId != null && Boolean.TRUE.equals(LAST_FETCH_INCOMPLETE.get(beaconId));
     }
 
     public static SessionSnapshot parseSessionJson(final String jsonStr) {
@@ -310,6 +318,7 @@ public final class NativeFindMyFetcher {
 
         final List<BeaconLocationReport> sorted = new ArrayList<>(deduped.values());
         sorted.sort(Comparator.comparingLong(BeaconLocationReport::getTimestamp));
+        LAST_FETCH_INCOMPLETE.put(beaconId, permanentBatchFailures > 0);
         Log.i(TAG, String.format(
                 Locale.US,
                 "Native fetcher retrieved %d deduplicated reports across %d keys (%d batches, %d single-key retries, %d failures)",
@@ -388,7 +397,7 @@ public final class NativeFindMyFetcher {
         Exception lastErr = null;
         for (int attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt++) {
             if (attempt > 0) {
-                Thread.sleep(400L * attempt);
+                Thread.sleep(Math.min(2500L, 450L * attempt));
             }
             try {
                 final HttpReply reply = transport.post(FETCH_ENDPOINT, basicAuth, headers, reqBody);
@@ -406,7 +415,8 @@ public final class NativeFindMyFetcher {
                     lastErr = new IOException("Transient Apple HTTP " + reply.statusCode);
                     continue;
                 }
-                throw new IOException("Apple returned HTTP " + reply.statusCode);
+                lastErr = new IOException("Apple returned HTTP " + reply.statusCode);
+                break;
             } catch (final AuthExpiredException authErr) {
                 throw authErr;
             } catch (final InterruptedException ie) {
@@ -416,7 +426,80 @@ public final class NativeFindMyFetcher {
                 lastErr = ex;
             }
         }
+
+        // Cross-endpoint fallback: query legacy acsnservice/fetch (3-key search) if v2/fetch struggled.
+        try {
+            final String acsnBody = buildAcsnRequestBody(primaryIds, startTs, endTs);
+            final HttpReply acsnReply = transport.post(ACSN_ENDPOINT, basicAuth, headers, acsnBody);
+            if (acsnReply.statusCode == 401) {
+                throw new AuthExpiredException("Apple returned HTTP 401 on acsnservice fetch");
+            }
+            if (acsnReply.statusCode == 200 && acsnReply.body != null && !acsnReply.body.trim().isEmpty()) {
+                return parseAcsnBatchReply(acsnReply.body, hashToPriv);
+            }
+        } catch (final AuthExpiredException authErr) {
+            throw authErr;
+        } catch (final Exception acsnErr) {
+            if (lastErr == null) {
+                lastErr = acsnErr;
+            }
+        }
+
         throw lastErr != null ? lastErr : new IOException("Native batch fetch exhausted retries");
+    }
+
+    private static BatchOutcome parseAcsnBatchReply(
+            final String body,
+            final Map<String, byte[]> hashToPriv) throws Exception {
+        final JSONObject resp = new JSONObject(body);
+        final JSONArray results = resp.optJSONArray("results");
+        if (results == null || results.length() == 0) {
+            return new BatchOutcome(Collections.emptyList(), false);
+        }
+        final List<BeaconLocationReport> reports = new ArrayList<>();
+        for (int i = 0; i < results.length(); i++) {
+            final JSONObject item = results.optJSONObject(i);
+            if (item == null) {
+                continue;
+            }
+            final String id = item.optString("id", "");
+            final byte[] priv = hashToPriv.get(id);
+            final String payloadB64 = item.optString("payload", "");
+            if (priv == null || payloadB64.isEmpty()) {
+                continue;
+            }
+            try {
+                final byte[] rawPayload = NativeFindMyCrypto.decodeBase64(payloadB64);
+                final NativeFindMyCrypto.DecryptedReport dec =
+                        NativeFindMyCrypto.decryptReportPayload(priv, rawPayload);
+                reports.add(BeaconLocationReport.builder()
+                        .publishedAt(dec.timestampMs)
+                        .description("")
+                        .timestamp(dec.timestampMs)
+                        .confidence(dec.confidence)
+                        .latitude(dec.latitude)
+                        .longitude(dec.longitude)
+                        .horizontalAccuracy(dec.horizontalAccuracy)
+                        .status(dec.status)
+                        .build());
+            } catch (final Exception decryptErr) {
+                Log.w(TAG, "Skipping malformed acsn report entry: " + decryptErr.getMessage());
+            }
+        }
+        return new BatchOutcome(reports, false);
+    }
+
+    private static String buildAcsnRequestBody(
+            final List<String> primaryIds,
+            final long startTs,
+            final long endTs) throws Exception {
+        final JSONObject item = new JSONObject();
+        item.put("startDate", startTs);
+        item.put("endDate", endTs);
+        item.put("ids", new JSONArray(primaryIds));
+        final JSONArray search = new JSONArray();
+        search.put(item);
+        return new JSONObject().put("search", search).toString();
     }
 
     private static BatchOutcome parseBatchReply(
@@ -574,6 +657,7 @@ public final class NativeFindMyFetcher {
                 conn.setRequestProperty("Authorization", authHeader);
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
                 conn.setRequestProperty("Accept", "application/json");
+                conn.setRequestProperty("Accept-Encoding", "gzip");
                 conn.setRequestProperty("Connection", "keep-alive");
                 if (headers != null) {
                     for (final Map.Entry<String, String> entry : headers.entrySet()) {
@@ -586,10 +670,14 @@ public final class NativeFindMyFetcher {
                     os.write(payload);
                 }
                 final int code = conn.getResponseCode();
-                final InputStream in = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
-                if (in == null) {
+                final InputStream rawIn = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
+                if (rawIn == null) {
                     return new HttpReply(code, "");
                 }
+                final String encoding = conn.getContentEncoding();
+                final InputStream in = "gzip".equalsIgnoreCase(encoding)
+                        ? new GZIPInputStream(rawIn)
+                        : rawIn;
                 try (InputStream stream = in;
                      ByteArrayOutputStream out = new ByteArrayOutputStream()) {
                     final byte[] buf = new byte[8192];

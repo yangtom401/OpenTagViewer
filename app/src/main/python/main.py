@@ -1712,26 +1712,29 @@ def _fetchFixedRollingReports(account: AppleAccount, accessory: FixedRollingKeyP
     if len(keys) <= 3:
         return sorted(set(_flatten_reports(account.fetch_location_history(accessory))))
 
-    batches = _chunk(keys, 10)
+    batches = _chunk(keys, 3)
     collected = []
     failed_batches = 0
 
     for batch in batches:
-        try:
-            batch_reports = _flatten_reports(account.fetch_location_history(batch))
-            if len(batch_reports) >= 8 and len(batch) > 3:
-                # Re-query dense batches in 3-key sub-chunks in case Apple truncated the 10-key response.
-                sub_collected = []
-                for sub in _chunk(batch, 3):
+        batch_ok = False
+        for attempt in range(3):
+            try:
+                batch_reports = _flatten_reports(account.fetch_location_history(batch))
+                collected.extend(batch_reports)
+                batch_ok = True
+                break
+            except Exception:
+                pass
+        if not batch_ok:
+            if len(batch) > 1:
+                for single in batch:
                     try:
-                        sub_collected.extend(_flatten_reports(account.fetch_location_history(sub)))
+                        collected.extend(_flatten_reports(account.fetch_location_history([single])))
                     except Exception:
-                        pass
-                if len(sub_collected) > len(batch_reports):
-                    batch_reports = sub_collected
-            collected.extend(batch_reports)
-        except Exception:
-            failed_batches += 1
+                        failed_batches += 1
+            else:
+                failed_batches += 1
 
     if failed_batches == len(batches):
         # Fallback to single accessory fetch if key-list batches all failed cleanly.

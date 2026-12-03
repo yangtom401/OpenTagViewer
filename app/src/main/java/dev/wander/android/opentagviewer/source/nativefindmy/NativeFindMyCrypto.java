@@ -80,7 +80,7 @@ public final class NativeFindMyCrypto {
         if (privateKey28 == null || privateKey28.length != KEY_BYTES) {
             throw new IllegalArgumentException("Expected 28-byte private key");
         }
-        if (payload == null || (payload.length != 88 && payload.length != 89)) {
+        if (payload == null || payload.length < 88) {
             throw new IllegalArgumentException(
                     "Unexpected Find My payload length: " + (payload == null ? -1 : payload.length));
         }
@@ -91,8 +91,8 @@ public final class NativeFindMyCrypto {
                 | (payload[3] & 0xFFL);
         final long timestampMs = (cocoaSeconds + APPLE_COCOA_EPOCH_OFFSET_SEC) * 1000L;
 
-        // MacOS 14+ prepends 1 extra byte before the encrypted block (payload len 89 vs 88).
-        final int encStart = payload.length == 89 ? 5 : 4;
+        // MacOS 14+ prepends 1+ extra bytes before the encrypted block (adj = len - 88).
+        final int encStart = 4 + (payload.length - 88);
         final int confidence = payload[encStart] & 0xFF;
 
         final byte[] ephKey = Arrays.copyOfRange(payload, encStart + 1, encStart + 58);

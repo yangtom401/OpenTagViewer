@@ -111,6 +111,7 @@ import dev.wander.android.opentagviewer.db.util.BeaconCombinerUtil;
 import dev.wander.android.opentagviewer.source.ExternalAccessory;
 import dev.wander.android.opentagviewer.source.ExtraSourcesSettings;
 import dev.wander.android.opentagviewer.source.ReportSources;
+import dev.wander.android.opentagviewer.source.nativefindmy.NativeFindMyFetcher;
 import dev.wander.android.opentagviewer.python.AccessoryRequest;
 import dev.wander.android.opentagviewer.python.FetchResult;
 import dev.wander.android.opentagviewer.python.icloud.ICloudFailures;
@@ -3110,12 +3111,16 @@ public class MapsActivity extends AppCompatActivity implements IMapProvider.OnMa
                             : hoursToGoBack;
                     return this.fetchFromSources(request, effectiveHours, askGoogleNow)
                             .flatMap(this.beaconRepo::storeFetchResult)
-                            .doOnNext(__ -> TrackSyncCoordinator.recordFetch(
-                                    this,
-                                    request.getBeaconId(),
-                                    request.getAccessoryJson(),
-                                    effectiveHours,
-                                    fetchedAt));
+                            .doOnNext(__ -> {
+                                if (!NativeFindMyFetcher.wasLastFetchIncomplete(request.getBeaconId())) {
+                                    TrackSyncCoordinator.recordFetch(
+                                            this,
+                                            request.getBeaconId(),
+                                            request.getAccessoryJson(),
+                                            effectiveHours,
+                                            fetchedAt);
+                                }
+                            });
                 },
                 this::setLongFetchProgress,
                 (request, error) -> {

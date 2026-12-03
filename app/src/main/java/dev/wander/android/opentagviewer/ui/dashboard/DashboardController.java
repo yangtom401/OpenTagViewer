@@ -49,6 +49,7 @@ import dev.wander.android.opentagviewer.db.repo.BeaconRepository;
 import dev.wander.android.opentagviewer.db.util.BeaconCombinerUtil;
 import dev.wander.android.opentagviewer.python.PythonAppleService;
 import dev.wander.android.opentagviewer.source.ReportSources;
+import dev.wander.android.opentagviewer.source.nativefindmy.NativeFindMyFetcher;
 import dev.wander.android.opentagviewer.ui.maps.MarkerPalette;
 import dev.wander.android.opentagviewer.util.android.AmapFreeAddressLookup;
 import dev.wander.android.opentagviewer.util.geo.GeoCoordUtil;
@@ -377,12 +378,14 @@ public final class DashboardController {
                                     })
                                     .blockingFirst();
 
-                            TrackSyncCoordinator.recordFetch(
-                                    this.activity,
-                                    beaconId,
-                                    req.getAccessoryJson(),
-                                    plan.targetCoveredHours,
-                                    now);
+                            if (!NativeFindMyFetcher.wasLastFetchIncomplete(beaconId)) {
+                                TrackSyncCoordinator.recordFetch(
+                                        this.activity,
+                                        beaconId,
+                                        req.getAccessoryJson(),
+                                        plan.targetCoveredHours,
+                                        now);
+                            }
 
                             final List<BeaconLocationReport> inRange = new ArrayList<>();
                             for (BeaconLocationReport r : fetched) {

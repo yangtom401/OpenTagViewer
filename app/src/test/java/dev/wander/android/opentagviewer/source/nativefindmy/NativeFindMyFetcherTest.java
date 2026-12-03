@@ -52,7 +52,8 @@ public class NativeFindMyFetcherTest {
 
         final AtomicInteger maxBatchSizeSeen = new AtomicInteger();
         final AtomicInteger singleKeyFallbackCalls = new AtomicInteger();
-        final AtomicInteger firstBatchFailuresRemaining = new AtomicInteger(4);
+        final AtomicInteger acsnFallbackCalls = new AtomicInteger();
+        final AtomicInteger firstBatchFailuresRemaining = new AtomicInteger(6);
 
         final long now = (System.currentTimeMillis() / 1000L) * 1000L;
         final long startMs = now - 3 * 3600_000L;
@@ -61,37 +62,60 @@ public class NativeFindMyFetcherTest {
         final NativeFindMyFetcher.Transport fakeTransport = (url, auth, headers, jsonBody) -> {
             try {
                 final JSONObject reqJson = new JSONObject(jsonBody);
-                final JSONObject fetchItem = reqJson.getJSONArray("fetch").getJSONObject(0);
+                final boolean isAcsn = url.contains("acsnservice");
+                final JSONObject fetchItem = isAcsn
+                        ? reqJson.getJSONArray("search").getJSONObject(0)
+                        : reqJson.getJSONArray("fetch").getJSONObject(0);
                 assertEquals(startMs, fetchItem.getLong("startDate"));
                 assertEquals(endMs, fetchItem.getLong("endDate"));
 
-                final JSONArray primaryIds = fetchItem.getJSONArray("primaryIds");
+                final JSONArray primaryIds = fetchItem.getJSONArray(isAcsn ? "ids" : "primaryIds");
                 maxBatchSizeSeen.updateAndGet(prev -> Math.max(prev, primaryIds.length()));
 
-                // Force the 3-key batch containing key 0 to exhaust 3 attempts so single-key fallback runs.
+                // Force the 3-key batch containing key 0 through v2/fetch retries + acsn fallback into 1-key mode.
                 if (primaryIds.length() > 1
                         && hashedKeys.get(0).equals(primaryIds.getString(0))
                         && firstBatchFailuresRemaining.getAndDecrement() > 0) {
+                    if (isAcsn) {
+                        acsnFallbackCalls.incrementAndGet();
+                    }
                     return new NativeFindMyFetcher.HttpReply(503, "");
+                }
+
+                // Force batch containing key 3 to use acsnservice/fetch fallback on first acsn call.
+                if (primaryIds.length() > 1
+                        && hashedKeys.get(3).equals(primaryIds.getString(0))
+                        && !isAcsn) {
+                    return new NativeFindMyFetcher.HttpReply(500, "");
                 }
 
                 if (primaryIds.length() == 1) {
                     singleKeyFallbackCalls.incrementAndGet();
                 }
 
-                final JSONArray locationPayload = new JSONArray();
+                final JSONArray payloadArray = new JSONArray();
                 for (int i = 0; i < primaryIds.length(); i++) {
                     final String id = primaryIds.getString(i);
                     final int keyIdx = hashedKeys.indexOf(id);
                     if ((keyIdx >= 0 && keyIdx < 12) || keyIdx == 25) {
-                        locationPayload.put(makePayloadEntry(
-                                id, privBytes.get(keyIdx), 750000000 + keyIdx * 60));
+                        if (isAcsn) {
+                            payloadArray.put(new JSONObject()
+                                    .put("id", id)
+                                    .put("payload", encryptDummyPayload(privBytes.get(keyIdx), 750000000 + keyIdx * 60)));
+                        } else {
+                            payloadArray.put(makePayloadEntry(
+                                    id, privBytes.get(keyIdx), 750000000 + keyIdx * 60));
+                        }
                     }
                 }
 
+                if (isAcsn) {
+                    acsnFallbackCalls.incrementAndGet();
+                    return new NativeFindMyFetcher.HttpReply(200, new JSONObject().put("results", payloadArray).toString());
+                }
                 final JSONObject acsn = new JSONObject()
                         .put("statusCode", "200")
-                        .put("locationPayload", locationPayload);
+                        .put("locationPayload", payloadArray);
                 return new NativeFindMyFetcher.HttpReply(200, new JSONObject().put("acsnLocations", acsn).toString());
             } catch (final Exception e) {
                 throw new IOException(e);
@@ -111,7 +135,9 @@ public class NativeFindMyFetcherTest {
         final List<BeaconLocationReport> reports = result.getReports().get("openhaystack-test");
         assertEquals(13, reports.size());
         assertEquals(3, maxBatchSizeSeen.get());
+        assertTrue("acsnservice/fetch fallback must be exercised", acsnFallbackCalls.get() >= 2);
         assertTrue("Failed 3-key batch must fall back to 1-key queries", singleKeyFallbackCalls.get() >= 3);
+        assertTrue(!NativeFindMyFetcher.wasLastFetchIncomplete("openhaystack-test"));
         assertEquals(22.52, reports.get(0).getLatitude(), 1e-6);
     }
 

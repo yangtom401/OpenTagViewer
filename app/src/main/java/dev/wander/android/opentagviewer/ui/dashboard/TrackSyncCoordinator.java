@@ -24,7 +24,7 @@ public final class TrackSyncCoordinator {
     static final long OVERLAP_MS = TimeUnit.HOURS.toMillis(2);
     static final int MAX_TRACK_HOURS = 7 * 24;
 
-    private static final String PREFS_NAME = "track_sync_state_v1";
+    private static final String PREFS_NAME = "track_sync_state_v2";
 
     public enum Action {
         NONE,
