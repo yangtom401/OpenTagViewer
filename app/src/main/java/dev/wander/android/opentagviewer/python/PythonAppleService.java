@@ -162,8 +162,11 @@ public class PythonAppleService {
             FetchResult merged = emptyResult();
             if (!nativeReqs.isEmpty()) {
                 try {
+                    final long endMs = System.currentTimeMillis();
+                    final long clampedHours = Math.max(1, Math.min(hoursToGoBack, 7 * 24));
+                    final long startMs = endMs - clampedHours * 3_600_000L;
                     merged = mergeResults(merged, NativeFindMyFetcher.fetchOpenHaystackRequests(
-                            nativeReqs, this::fetchNativeSessionSnapshot));
+                            nativeReqs, this::fetchNativeSessionSnapshot, startMs, endMs));
                 } catch (final Exception nativeErr) {
                     Log.w(TAG, "Native OpenHaystack fetch fell back to Python: " + nativeErr.getMessage());
                     pythonReqs.addAll(nativeReqs);
@@ -198,7 +201,7 @@ public class PythonAppleService {
             if (!nativeReqs.isEmpty()) {
                 try {
                     merged = mergeResults(merged, NativeFindMyFetcher.fetchOpenHaystackRequests(
-                            nativeReqs, this::fetchNativeSessionSnapshot));
+                            nativeReqs, this::fetchNativeSessionSnapshot, startTimeUnixMS, endTimeUnixMS));
                 } catch (final Exception nativeErr) {
                     Log.w(TAG, "Native ranged OpenHaystack fetch fell back to Python: " + nativeErr.getMessage());
                     pythonReqs.addAll(nativeReqs);

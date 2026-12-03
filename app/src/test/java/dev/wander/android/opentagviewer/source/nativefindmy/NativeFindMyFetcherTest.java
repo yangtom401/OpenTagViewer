@@ -36,7 +36,7 @@ public class NativeFindMyFetcherTest {
     }
 
     @Test
-    public void fetchesBatchesInParallelAndRefinesDenseBatchesToSubChunks() throws Exception {
+    public void queriesInThreeKeyBatchesWithRetriesFallbackAndCustomWindow() throws Exception {
         final List<String> privHex = new ArrayList<>();
         final List<byte[]> privBytes = new ArrayList<>();
         final List<String> hashedKeys = new ArrayList<>();
@@ -50,39 +50,42 @@ public class NativeFindMyFetcherTest {
         final String accJson = ExternalAccessory.newOpenHaystack("openhaystack-test", "TestTag", privHex);
         final AccessoryRequest req = new AccessoryRequest("openhaystack-test", accJson);
 
-        final AtomicInteger callCount = new AtomicInteger();
-        final AtomicInteger subBatchCalls = new AtomicInteger();
+        final AtomicInteger maxBatchSizeSeen = new AtomicInteger();
+        final AtomicInteger singleKeyFallbackCalls = new AtomicInteger();
+        final AtomicInteger firstBatchFailuresRemaining = new AtomicInteger(4);
+
+        final long now = (System.currentTimeMillis() / 1000L) * 1000L;
+        final long startMs = now - 3 * 3600_000L;
+        final long endMs = now;
 
         final NativeFindMyFetcher.Transport fakeTransport = (url, auth, headers, jsonBody) -> {
-            callCount.incrementAndGet();
             try {
                 final JSONObject reqJson = new JSONObject(jsonBody);
-                final JSONArray primaryIds = reqJson.getJSONArray("fetch")
-                        .getJSONObject(0)
-                        .getJSONArray("primaryIds");
+                final JSONObject fetchItem = reqJson.getJSONArray("fetch").getJSONObject(0);
+                assertEquals(startMs, fetchItem.getLong("startDate"));
+                assertEquals(endMs, fetchItem.getLong("endDate"));
+
+                final JSONArray primaryIds = fetchItem.getJSONArray("primaryIds");
+                maxBatchSizeSeen.updateAndGet(prev -> Math.max(prev, primaryIds.length()));
+
+                // Force the 3-key batch containing key 0 to exhaust 3 attempts so single-key fallback runs.
+                if (primaryIds.length() > 1
+                        && hashedKeys.get(0).equals(primaryIds.getString(0))
+                        && firstBatchFailuresRemaining.getAndDecrement() > 0) {
+                    return new NativeFindMyFetcher.HttpReply(503, "");
+                }
+
+                if (primaryIds.length() == 1) {
+                    singleKeyFallbackCalls.incrementAndGet();
+                }
 
                 final JSONArray locationPayload = new JSONArray();
-                if (primaryIds.length() > 3) {
-                    // First batch (containing key 0..24): pretend capped at 8 reports when >= 25 keys!
-                    final String firstId = primaryIds.getString(0);
-                    if (firstId.equals(hashedKeys.get(0))) {
-                        for (int idx = 0; idx < 8; idx++) {
-                            locationPayload.put(makePayloadEntry(
-                                    hashedKeys.get(idx), privBytes.get(idx), 750000000 + idx * 60));
-                        }
-                    } else {
+                for (int i = 0; i < primaryIds.length(); i++) {
+                    final String id = primaryIds.getString(i);
+                    final int keyIdx = hashedKeys.indexOf(id);
+                    if ((keyIdx >= 0 && keyIdx < 12) || keyIdx == 25) {
                         locationPayload.put(makePayloadEntry(
-                                hashedKeys.get(25), privBytes.get(25), 750005000));
-                    }
-                } else {
-                    subBatchCalls.incrementAndGet();
-                    for (int i = 0; i < primaryIds.length(); i++) {
-                        final String id = primaryIds.getString(i);
-                        final int keyIdx = hashedKeys.indexOf(id);
-                        if (keyIdx >= 0 && keyIdx < 12) {
-                            locationPayload.put(makePayloadEntry(
-                                    id, privBytes.get(keyIdx), 750000000 + keyIdx * 60));
-                        }
+                                id, privBytes.get(keyIdx), 750000000 + keyIdx * 60));
                     }
                 }
 
@@ -101,11 +104,14 @@ public class NativeFindMyFetcherTest {
         final FetchResult result = NativeFindMyFetcher.fetchOpenHaystackRequests(
                 Collections.singletonList(req),
                 () -> snap,
+                startMs,
+                endMs,
                 fakeTransport);
 
         final List<BeaconLocationReport> reports = result.getReports().get("openhaystack-test");
         assertEquals(13, reports.size());
-        assertTrue("Dense 25-key batch must trigger 3-key sub-chunk refinement", subBatchCalls.get() > 0);
+        assertEquals(3, maxBatchSizeSeen.get());
+        assertTrue("Failed 3-key batch must fall back to 1-key queries", singleKeyFallbackCalls.get() >= 3);
         assertEquals(22.52, reports.get(0).getLatitude(), 1e-6);
     }
 

@@ -62,7 +62,7 @@ public final class ExternalDeviceImporter {
             final ByteArrayOutputStream buf = new ByteArrayOutputStream();
             final byte[] chunk = new byte[4096];
             int n;
-            while (in != null && (n = in.read(chunk)) > 0 && buf.size() < 1048576) buf.write(chunk, 0, n);
+            while (in != null && (n = in.read(chunk)) > 0 && buf.size() < 4 * 1024 * 1024) buf.write(chunk, 0, n);
             privateKeys = ExternalAccessory.privateKeysFromAnyKeyFile(buf.toString("UTF-8"));
         } catch (final Exception e) {
             Log.w(TAG, "Not a usable .keys file", e);

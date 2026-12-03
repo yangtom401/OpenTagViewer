@@ -164,7 +164,7 @@ public final class ExternalAccessory {
                 out.add(hex);
             }
         }
-        for (String arrKey : new String[]{"additionalKeys", "private_keys"}) {
+        for (String arrKey : new String[]{"additionalKeys", "additionalPrivateKeys", "private_keys"}) {
             final JSONArray arr = obj.optJSONArray(arrKey);
             if (arr != null) {
                 for (int i = 0; i < arr.length(); i++) {

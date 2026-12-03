@@ -50,13 +50,11 @@ public final class NativeFindMyFetcher {
     private static final String FETCH_ENDPOINT = "https://gateway.icloud.com/findmyservice/v2/fetch";
     private static final long SESSION_TTL_MS = TimeUnit.SECONDS.toMillis(45);
     private static final long SEVEN_DAYS_MS = TimeUnit.DAYS.toMillis(7);
-    private static final int INITIAL_BATCH_KEYS = 25;
-    private static final int DENSE_SPLIT_THRESHOLD = 8;
-    private static final int SUB_BATCH_KEYS = 3;
+    private static final int BATCH_KEYS = 3;
     private static final int CONCURRENCY = 8;
-    private static final int CONNECT_TIMEOUT_MS = 7000;
-    private static final int READ_TIMEOUT_MS = 9000;
-    private static final int EMPTY_RESPONSE_RETRIES = 2;
+    private static final int CONNECT_TIMEOUT_MS = 10000;
+    private static final int READ_TIMEOUT_MS = 15000;
+    private static final int MAX_TRANSIENT_RETRIES = 2;
 
     private static final ExecutorService WORKER_POOL = Executors.newFixedThreadPool(CONCURRENCY);
     private static final ConcurrentHashMap<String, List<KeyEntry>> KEY_INDEX_CACHE =
@@ -171,12 +169,34 @@ public final class NativeFindMyFetcher {
     public static FetchResult fetchOpenHaystackRequests(
             final List<AccessoryRequest> requests,
             final Supplier<SessionSnapshot> sessionSupplier) {
-        return fetchOpenHaystackRequests(requests, sessionSupplier, defaultTransport());
+        final long endTs = (System.currentTimeMillis() / 1000L) * 1000L;
+        return fetchOpenHaystackRequests(
+                requests, sessionSupplier, endTs - SEVEN_DAYS_MS, endTs, defaultTransport());
+    }
+
+    public static FetchResult fetchOpenHaystackRequests(
+            final List<AccessoryRequest> requests,
+            final Supplier<SessionSnapshot> sessionSupplier,
+            final long startTimeUnixMS,
+            final long endTimeUnixMS) {
+        return fetchOpenHaystackRequests(
+                requests, sessionSupplier, startTimeUnixMS, endTimeUnixMS, defaultTransport());
     }
 
     static FetchResult fetchOpenHaystackRequests(
             final List<AccessoryRequest> requests,
             final Supplier<SessionSnapshot> sessionSupplier,
+            final Transport transport) {
+        final long endTs = (System.currentTimeMillis() / 1000L) * 1000L;
+        return fetchOpenHaystackRequests(
+                requests, sessionSupplier, endTs - SEVEN_DAYS_MS, endTs, transport);
+    }
+
+    static FetchResult fetchOpenHaystackRequests(
+            final List<AccessoryRequest> requests,
+            final Supplier<SessionSnapshot> sessionSupplier,
+            final long startTimeUnixMS,
+            final long endTimeUnixMS,
             final Transport transport) {
         final SessionSnapshot session = getOrRefreshSession(sessionSupplier);
         if (session == null) {
@@ -186,13 +206,25 @@ public final class NativeFindMyFetcher {
         final String basicAuth = "Basic " + NativeFindMyCrypto.encodeBase64(
                 (session.dsid + ":" + session.token).getBytes(StandardCharsets.UTF_8));
 
-        final long nowMs = System.currentTimeMillis();
-        final long endTs = (nowMs / 1000L) * 1000L;
-        final long startTs = endTs - SEVEN_DAYS_MS;
+        final long nowSecMs = (System.currentTimeMillis() / 1000L) * 1000L;
+        final long rawEndTs = endTimeUnixMS > 0L ? Math.min(endTimeUnixMS, nowSecMs) : nowSecMs;
+        final long endTs = (rawEndTs / 1000L) * 1000L;
+        final long minStartTs = Math.max(0L, endTs - SEVEN_DAYS_MS);
+        final long startTs = startTimeUnixMS > 0L
+                ? Math.max(minStartTs, (startTimeUnixMS / 1000L) * 1000L)
+                : minStartTs;
 
         final Map<String, List<BeaconLocationReport>> results = new HashMap<>();
         final Map<String, String> updatedAccessoryJson = new HashMap<>();
         final Set<String> emptySet = Collections.emptySet();
+
+        if (startTs >= endTs) {
+            for (final AccessoryRequest req : requests) {
+                results.put(req.getBeaconId(), Collections.emptyList());
+                updatedAccessoryJson.put(req.getBeaconId(), req.getAccessoryJson());
+            }
+            return new FetchResult(results, updatedAccessoryJson, emptySet, emptySet);
+        }
 
         for (final AccessoryRequest req : requests) {
             final String beaconId = req.getBeaconId();
@@ -234,41 +266,35 @@ public final class NativeFindMyFetcher {
             final String basicAuth,
             final Map<String, String> headers,
             final Transport transport) {
-        final int batchSize = hashedIds.size() <= 3 ? Math.max(1, hashedIds.size()) : INITIAL_BATCH_KEYS;
-        final List<List<String>> batches = chunk(hashedIds, batchSize);
-        final List<BatchOutcome> firstPass = executeBatchesParallel(
+        final List<List<String>> batches = chunk(hashedIds, BATCH_KEYS);
+        final List<BatchOutcome> pass = executeBatchesParallel(
                 batches, hashToPriv, startTs, endTs, basicAuth, headers, transport);
 
         final List<BeaconLocationReport> collected = new ArrayList<>();
-        final List<List<String>> denseSubBatches = new ArrayList<>();
-        final List<Integer> denseParents = new ArrayList<>();
+        final List<List<String>> fallbackSingleBatches = new ArrayList<>();
+        int permanentBatchFailures = 0;
 
-        for (int i = 0; i < firstPass.size(); i++) {
-            final BatchOutcome outcome = firstPass.get(i);
-            if (outcome.reports.size() >= DENSE_SPLIT_THRESHOLD && batches.get(i).size() > SUB_BATCH_KEYS) {
-                denseParents.add(i);
-                denseSubBatches.addAll(chunk(batches.get(i), SUB_BATCH_KEYS));
-            } else {
+        for (int i = 0; i < pass.size(); i++) {
+            final BatchOutcome outcome = pass.get(i);
+            if (!outcome.failed) {
                 collected.addAll(outcome.reports);
+            } else if (batches.get(i).size() > 1) {
+                for (final String singleId : batches.get(i)) {
+                    fallbackSingleBatches.add(Collections.singletonList(singleId));
+                }
+            } else {
+                permanentBatchFailures++;
             }
         }
 
-        if (!denseSubBatches.isEmpty()) {
-            final List<BatchOutcome> refined = executeBatchesParallel(
-                    denseSubBatches, hashToPriv, startTs, endTs, basicAuth, headers, transport);
-            final List<BeaconLocationReport> refinedReports = new ArrayList<>();
-            for (final BatchOutcome out : refined) {
-                refinedReports.addAll(out.reports);
-            }
-            int firstPassDenseTotal = 0;
-            for (final int parentIdx : denseParents) {
-                firstPassDenseTotal += firstPass.get(parentIdx).reports.size();
-            }
-            if (refinedReports.size() > firstPassDenseTotal) {
-                collected.addAll(refinedReports);
-            } else {
-                for (final int parentIdx : denseParents) {
-                    collected.addAll(firstPass.get(parentIdx).reports);
+        if (!fallbackSingleBatches.isEmpty()) {
+            final List<BatchOutcome> retriedSingles = executeBatchesParallel(
+                    fallbackSingleBatches, hashToPriv, startTs, endTs, basicAuth, headers, transport);
+            for (final BatchOutcome out : retriedSingles) {
+                if (out.failed) {
+                    permanentBatchFailures++;
+                } else {
+                    collected.addAll(out.reports);
                 }
             }
         }
@@ -286,11 +312,12 @@ public final class NativeFindMyFetcher {
         sorted.sort(Comparator.comparingLong(BeaconLocationReport::getTimestamp));
         Log.i(TAG, String.format(
                 Locale.US,
-                "Native fetcher retrieved %d deduplicated reports across %d keys (%d initial + %d refined batches)",
+                "Native fetcher retrieved %d deduplicated reports across %d keys (%d batches, %d single-key retries, %d failures)",
                 sorted.size(),
                 hashedIds.size(),
                 batches.size(),
-                denseSubBatches.size()));
+                fallbackSingleBatches.size(),
+                permanentBatchFailures));
         return sorted;
     }
 
@@ -305,7 +332,7 @@ public final class NativeFindMyFetcher {
         if (batches.size() == 1) {
             try {
                 return Collections.singletonList(
-                        fetchSingleBatch(batches.get(0), hashToPriv, startTs, endTs, basicAuth, headers, transport));
+                        fetchSingleBatchWithRetry(batches.get(0), hashToPriv, startTs, endTs, basicAuth, headers, transport));
             } catch (final AuthExpiredException e) {
                 throw e;
             } catch (final Exception e) {
@@ -315,7 +342,7 @@ public final class NativeFindMyFetcher {
 
         final List<Callable<BatchOutcome>> tasks = new ArrayList<>(batches.size());
         for (final List<String> batch : batches) {
-            tasks.add(() -> fetchSingleBatch(batch, hashToPriv, startTs, endTs, basicAuth, headers, transport));
+            tasks.add(() -> fetchSingleBatchWithRetry(batch, hashToPriv, startTs, endTs, basicAuth, headers, transport));
         }
 
         final List<BatchOutcome> out = new ArrayList<>(batches.size());
@@ -333,7 +360,8 @@ public final class NativeFindMyFetcher {
                     }
                     failures++;
                     lastErr = cause instanceof Exception ? (Exception) cause : new RuntimeException(cause);
-                    out.add(new BatchOutcome(Collections.emptyList()));
+                    Log.w(TAG, "Batch permanently failed after retries: " + lastErr.getMessage());
+                    out.add(BatchOutcome.failedOutcome());
                 }
             }
         } catch (final InterruptedException ie) {
@@ -347,7 +375,7 @@ public final class NativeFindMyFetcher {
         return out;
     }
 
-    private static BatchOutcome fetchSingleBatch(
+    private static BatchOutcome fetchSingleBatchWithRetry(
             final List<String> primaryIds,
             final Map<String, byte[]> hashToPriv,
             final long startTs,
@@ -357,28 +385,44 @@ public final class NativeFindMyFetcher {
             final Transport transport) throws Exception {
         final String reqBody = buildRequestBody(primaryIds, startTs, endTs);
 
-        HttpReply reply = null;
-        for (int attempt = 0; attempt <= EMPTY_RESPONSE_RETRIES; attempt++) {
-            reply = transport.post(FETCH_ENDPOINT, basicAuth, headers, reqBody);
-            if (reply.statusCode == 401) {
-                throw new AuthExpiredException("Apple returned HTTP 401 on native fetch");
+        Exception lastErr = null;
+        for (int attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt++) {
+            if (attempt > 0) {
+                Thread.sleep(400L * attempt);
             }
-            if (reply.statusCode == 200 && reply.body != null && !reply.body.trim().isEmpty()) {
-                break;
-            }
-            if (reply.statusCode != 200) {
+            try {
+                final HttpReply reply = transport.post(FETCH_ENDPOINT, basicAuth, headers, reqBody);
+                if (reply.statusCode == 401) {
+                    throw new AuthExpiredException("Apple returned HTTP 401 on native fetch");
+                }
+                if (reply.statusCode == 200) {
+                    if (reply.body == null || reply.body.trim().isEmpty()) {
+                        lastErr = new IOException("Empty HTTP 200 body from Apple");
+                        continue;
+                    }
+                    return parseBatchReply(reply.body, hashToPriv);
+                }
+                if (reply.statusCode == 429 || reply.statusCode >= 500) {
+                    lastErr = new IOException("Transient Apple HTTP " + reply.statusCode);
+                    continue;
+                }
                 throw new IOException("Apple returned HTTP " + reply.statusCode);
-            }
-            if (attempt < EMPTY_RESPONSE_RETRIES) {
-                Thread.sleep(500L * (attempt + 1));
+            } catch (final AuthExpiredException authErr) {
+                throw authErr;
+            } catch (final InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                throw ie;
+            } catch (final Exception ex) {
+                lastErr = ex;
             }
         }
+        throw lastErr != null ? lastErr : new IOException("Native batch fetch exhausted retries");
+    }
 
-        if (reply == null || reply.body == null || reply.body.trim().isEmpty()) {
-            return new BatchOutcome(Collections.emptyList());
-        }
-
-        final JSONObject resp = new JSONObject(reply.body);
+    private static BatchOutcome parseBatchReply(
+            final String body,
+            final Map<String, byte[]> hashToPriv) throws Exception {
+        final JSONObject resp = new JSONObject(body);
         final JSONObject acsn = resp.optJSONObject("acsnLocations");
         if (acsn == null || !"200".equals(acsn.optString("statusCode"))) {
             final String code = acsn != null ? acsn.optString("statusCode") : resp.optString("statusCode");
@@ -387,7 +431,7 @@ public final class NativeFindMyFetcher {
 
         final JSONArray payloads = acsn.optJSONArray("locationPayload");
         if (payloads == null || payloads.length() == 0) {
-            return new BatchOutcome(Collections.emptyList());
+            return new BatchOutcome(Collections.emptyList(), false);
         }
 
         final List<BeaconLocationReport> reports = new ArrayList<>();
@@ -429,7 +473,7 @@ public final class NativeFindMyFetcher {
                 }
             }
         }
-        return new BatchOutcome(reports);
+        return new BatchOutcome(reports, false);
     }
 
     private static String buildRequestBody(
@@ -564,9 +608,15 @@ public final class NativeFindMyFetcher {
 
     private static final class BatchOutcome {
         final List<BeaconLocationReport> reports;
+        final boolean failed;
 
-        BatchOutcome(final List<BeaconLocationReport> reports) {
+        BatchOutcome(final List<BeaconLocationReport> reports, final boolean failed) {
             this.reports = reports;
+            this.failed = failed;
+        }
+
+        static BatchOutcome failedOutcome() {
+            return new BatchOutcome(Collections.emptyList(), true);
         }
     }
 }
