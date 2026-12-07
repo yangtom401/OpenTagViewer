@@ -1,10 +1,10 @@
 {
   "contributors": [
     {
-      "login": "parawanderer",
-      "profileUrl": "https://github.com/parawanderer",
-      "avatar": "parawanderer.png",
-      "commits": 742
+      "login": "wanderdev0",
+      "profileUrl": "https://github.com/wanderdev0",
+      "avatar": "wanderdev0.png",
+      "commits": 782
     },
     {
       "login": "ubrt",
@@ -55,6 +55,12 @@
       "commits": 4
     },
     {
+      "login": "Beehtrix",
+      "profileUrl": "https://github.com/Beehtrix",
+      "avatar": "beehtrix.png",
+      "commits": 3
+    },
+    {
       "login": "NaoCoding",
       "profileUrl": "https://github.com/NaoCoding",
       "avatar": "naocoding.png",
@@ -71,6 +77,12 @@
       "profileUrl": "https://github.com/Fayupable",
       "avatar": "fayupable.png",
       "commits": 2
+    },
+    {
+      "login": "fricando",
+      "profileUrl": "https://github.com/fricando",
+      "avatar": "fricando.png",
+      "commits": 1
     },
     {
       "login": "horihori2013",
